@@ -1,0 +1,8 @@
+# Node / Next.js
+node_modules/
+web/node_modules/
+.next/
+web/.next/
+
+# Local built binaries
+/worktreectl
