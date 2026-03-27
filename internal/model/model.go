@@ -19,6 +19,15 @@ type FeatureRecord struct {
 	Repos            []RepoWorktree `json:"repos"`
 }
 
+type RepoRecord struct {
+	Key            string `json:"key"`
+	Path           string `json:"path"`
+	PreStartScript string `json:"pre_start_script,omitempty"`
+	RunScript      string `json:"run_script,omitempty"`
+	ReadinessCheck string `json:"readiness_check,omitempty"`
+}
+
 type Registry struct {
+	Repos    []RepoRecord    `json:"repos"`
 	Features []FeatureRecord `json:"features"`
 }

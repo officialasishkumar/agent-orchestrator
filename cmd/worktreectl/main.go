@@ -29,7 +29,6 @@ const (
 var colorOutputEnabled = shouldUseColor()
 
 type runOptions struct {
-	configPath   string
 	registryPath string
 }
 
@@ -106,11 +105,9 @@ func runServer(args []string, opts runOptions) error {
 	}
 
 	fmt.Printf("%s API server listening on http://%s\n", colorize("🚀", colorGreen), addr)
-	fmt.Printf("%s Config: %s\n", colorize("⚙️", colorBlue), mgr.ConfigPath())
 	fmt.Printf("%s Registry: %s\n", colorize("🗂️", colorBlue), mgr.RegistryPath())
 	logger.Info("server start",
 		zap.String("addr", addr),
-		zap.String("config_path", mgr.ConfigPath()),
 		zap.String("registry_path", mgr.RegistryPath()),
 	)
 
@@ -132,7 +129,7 @@ func createFeature(opts runOptions) error {
 		return err
 	}
 	if len(repoKeys) == 0 {
-		return fmt.Errorf("no repos found in config file %q", mgr.ConfigPath())
+		return fmt.Errorf("no repos found in registry %q", mgr.RegistryPath())
 	}
 
 	reader := bufio.NewReader(os.Stdin)
@@ -297,7 +294,6 @@ func parseDeleteArgs(args []string) (bool, string, error) {
 
 func newManager(opts runOptions) (*service.Manager, error) {
 	return service.NewManager(service.ManagerOptions{
-		ConfigPath:   opts.configPath,
 		RegistryPath: opts.registryPath,
 	})
 }
@@ -397,11 +393,11 @@ func printCreatedSummary(feature model.FeatureRecord, registryPath string) {
 }
 
 func rootUsage() string {
-	return "Usage:\n  worktreectl [--config <path-to-config.yaml>] [--registry <path-to-features.json>] feature <create|list|path|inspect|delete>\n  worktreectl [--config <path-to-config.yaml>] [--registry <path-to-features.json>] server [--addr :52291]"
+	return "Usage:\n  worktreectl [--registry <path-to-registry.json>] feature <create|list|path|inspect|delete>\n  worktreectl [--registry <path-to-registry.json>] server [--addr :52291]"
 }
 
 func featureUsage() string {
-	return "Usage:\n  worktreectl [--config <path-to-config.yaml>] [--registry <path-to-features.json>] feature create\n  worktreectl feature list\n  worktreectl feature path <feature-name>\n  worktreectl feature inspect <feature-name>\n  worktreectl feature delete <feature-name> [--force]"
+	return "Usage:\n  worktreectl [--registry <path-to-registry.json>] feature create\n  worktreectl feature list\n  worktreectl feature path <feature-name>\n  worktreectl feature inspect <feature-name>\n  worktreectl feature delete <feature-name> [--force]"
 }
 
 func parseGlobalArgs(args []string) (runOptions, []string, error) {
@@ -415,21 +411,8 @@ func parseGlobalArgs(args []string) (runOptions, []string, error) {
 	for i < len(args) {
 		arg := args[i]
 		switch {
-		case strings.HasPrefix(arg, "--config="):
-			opts.configPath = strings.TrimSpace(strings.TrimPrefix(arg, "--config="))
-			if opts.configPath == "" {
-				return opts, nil, errors.New("empty value for --config")
-			}
-			i++
-		case arg == "--config":
-			if i+1 >= len(args) {
-				return opts, nil, errors.New("missing value for --config")
-			}
-			opts.configPath = strings.TrimSpace(args[i+1])
-			if opts.configPath == "" {
-				return opts, nil, errors.New("empty value for --config")
-			}
-			i += 2
+		case strings.HasPrefix(arg, "--config="), arg == "--config":
+			return opts, nil, errors.New("--config is no longer supported; manage repos via API/UI repo registry")
 		case strings.HasPrefix(arg, "--registry="):
 			opts.registryPath = strings.TrimSpace(strings.TrimPrefix(arg, "--registry="))
 			if opts.registryPath == "" {

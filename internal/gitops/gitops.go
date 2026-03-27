@@ -42,6 +42,17 @@ func CreateBranch(repoPath, branchName string) error {
 	return nil
 }
 
+func CreateBranchFromOriginMain(repoPath, branchName string) error {
+	if _, err := runGit(repoPath, "fetch", "origin", "main"); err != nil {
+		return fmt.Errorf("fetch origin/main failed: %w", err)
+	}
+	_, err := runGit(repoPath, "branch", branchName, "origin/main")
+	if err != nil {
+		return fmt.Errorf("create branch %q from origin/main failed: %w", branchName, err)
+	}
+	return nil
+}
+
 func DeleteBranch(repoPath, branchName string) error {
 	_, err := runGit(repoPath, "branch", "-D", branchName)
 	if err != nil {

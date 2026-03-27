@@ -36,13 +36,19 @@ func DefaultPath() (string, error) {
 func (s *Store) Load() (*model.Registry, error) {
 	data, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return &model.Registry{Features: []model.FeatureRecord{}}, nil
+		return &model.Registry{
+			Repos:    []model.RepoRecord{},
+			Features: []model.FeatureRecord{},
+		}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	if len(data) == 0 {
-		return &model.Registry{Features: []model.FeatureRecord{}}, nil
+		return &model.Registry{
+			Repos:    []model.RepoRecord{},
+			Features: []model.FeatureRecord{},
+		}, nil
 	}
 
 	var reg model.Registry
@@ -51,6 +57,9 @@ func (s *Store) Load() (*model.Registry, error) {
 	}
 	if reg.Features == nil {
 		reg.Features = []model.FeatureRecord{}
+	}
+	if reg.Repos == nil {
+		reg.Repos = []model.RepoRecord{}
 	}
 	return &reg, nil
 }

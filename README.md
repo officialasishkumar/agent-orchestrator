@@ -6,7 +6,7 @@
 - Next.js frontend
 
 It helps you:
-- Select one or more repos for a feature.
+- Register repos once, then select one or more for a feature.
 - Create the same feature branch across selected repos.
 - Create worktrees under `/tmp`.
 - Create a tmux session per feature and launch Claude in that workspace.
@@ -20,7 +20,7 @@ Both CLI and API call this same layer (no duplicated feature lifecycle logic).
 
 ## Overall Flow
 
-1. Create a YAML config file with your local repo paths.
+1. Add repositories to the registry via UI/API (`POST /api/repos`).
 2. Run either:
    - `worktreectl feature create` (CLI)
    - `worktreectl server --addr :52291` and use frontend/API
@@ -45,40 +45,11 @@ Both CLI and API call this same layer (no duplicated feature lifecycle logic).
 - Git installed and accessible in shell.
 - tmux installed and accessible in shell.
 - Claude CLI installed (`claude` command by default).
-- Config YAML must contain valid local git repo paths.
-
-## Config File
-
-Default path:
-
-- `~/.config/worktree-cli/config.yaml`
-
-Example:
-
-```yaml
-repos:
-  api: /home/ayush/code/api
-  web: /home/ayush/code/web
-  worker: /home/ayush/code/worker
-```
-
-You can also provide a custom config path:
-
-```bash
-worktreectl --config /path/to/config.yaml feature create
-```
-
-Or via env var:
-
-```bash
-export WORKTREE_CLI_CONFIG=/path/to/config.yaml
-```
 
 ## Commands
 
 Global flags:
-- `--config /path/to/config.yaml`
-- `--registry /path/to/features.json`
+- `--registry /path/to/registry.json`
 
 ### `feature create`
 
@@ -86,8 +57,7 @@ Interactive command to create feature branch + worktrees and save registry recor
 
 ```bash
 worktreectl feature create
-worktreectl --config ~/.config/worktree-cli/config.yaml feature create
-worktreectl --config ~/.config/worktree-cli/config.yaml --registry ~/.config/worktree-cli/features.json feature create
+worktreectl --registry ~/.config/worktree-cli/features.json feature create
 ```
 
 Example interaction:
@@ -152,10 +122,13 @@ worktreectl server --addr :52291
 
 - `GET /api/health`
 - `GET /api/repos`
+- `POST /api/repos`
+- `DELETE /api/repos?key=<repo-key>`
 - `GET /api/features`
 - `POST /api/features`
 - `GET /api/feature?name=<feature-name>`
 - `POST /api/feature/repo`
+- `POST /api/feature/repo/start`
 - `DELETE /api/feature?name=<feature-name>&force=true`
 - `GET /api/feature/inspect?name=<feature-name>`
 - `GET /api/ws/feature?name=<feature-name>` (websocket stream for terminal + command input)
@@ -166,6 +139,18 @@ Create payload:
 {
   "feature_name": "feat/save-report-with-pr",
   "repo_keys": ["api", "web"]
+}
+```
+
+Create repo payload (all scripts optional):
+
+```json
+{
+  "key": "api",
+  "path": "/home/ayush/code/api",
+  "pre_start_script": "scripts/pre-start.sh",
+  "run_script": "scripts/run.sh",
+  "readiness_check": "scripts/readiness.sh"
 }
 ```
 
@@ -253,7 +238,7 @@ worktreectl feature list
 
 ## Notes
 
-- Repo paths are now loaded from YAML config.
+- Repo definitions are persisted in registry JSON under `repos`.
 - `feature create` includes rollback logic for partial failures.
 - Branch cleanup on delete is not done in V1 (tmux + worktree cleanup + registry removal only).
 - API and CLI share the same service layer in `internal/service`.

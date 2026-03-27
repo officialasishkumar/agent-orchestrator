@@ -6,6 +6,9 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 type RepoConfig = {
   key: string;
   path: string;
+  pre_start_script?: string;
+  run_script?: string;
+  readiness_check?: string;
 };
 
 type RepoWorktree = {
@@ -37,6 +40,11 @@ const apiBase = "/api/worktree";
 export default function HomePage() {
   const [repos, setRepos] = useState<RepoConfig[]>([]);
   const [selectedRepoKeys, setSelectedRepoKeys] = useState<string[]>([]);
+  const [newRepoKey, setNewRepoKey] = useState("");
+  const [newRepoPath, setNewRepoPath] = useState("");
+  const [newRepoPreStartScript, setNewRepoPreStartScript] = useState("");
+  const [newRepoRunScript, setNewRepoRunScript] = useState("");
+  const [newRepoReadinessCheck, setNewRepoReadinessCheck] = useState("");
   const [features, setFeatures] = useState<FeatureRecord[]>([]);
   const [featureName, setFeatureName] = useState("");
   const [selectedFeature, setSelectedFeature] = useState<FeatureRecord | null>(null);
@@ -87,7 +95,12 @@ export default function HomePage() {
     if (!res.ok) {
       throw new Error(payload.error || "Failed to load repos");
     }
-    setRepos(payload.repos || []);
+    const nextRepos: RepoConfig[] = payload.repos || [];
+    setRepos(nextRepos);
+    setSelectedRepoKeys((prev) => {
+      const allowed = new Set(nextRepos.map((repo) => repo.key));
+      return prev.filter((key) => allowed.has(key));
+    });
   }
 
   async function loadFeatures() {
@@ -120,6 +133,63 @@ export default function HomePage() {
       setSelectedRepoKeys([]);
       await loadFeatures();
       setStatusText(`Created feature ${payload.feature.feature_name}`);
+    } catch (err) {
+      setStatusText(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createRepo(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const res = await fetch(`${apiBase}/repos`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          key: newRepoKey.trim(),
+          path: newRepoPath.trim(),
+          pre_start_script: newRepoPreStartScript.trim(),
+          run_script: newRepoRunScript.trim(),
+          readiness_check: newRepoReadinessCheck.trim()
+        })
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.error || "Failed to create repo");
+      }
+      setNewRepoKey("");
+      setNewRepoPath("");
+      setNewRepoPreStartScript("");
+      setNewRepoRunScript("");
+      setNewRepoReadinessCheck("");
+      await loadRepos();
+      setStatusText(`Added repo ${payload.repo.key}`);
+    } catch (err) {
+      setStatusText(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteRepo(repoKey: string) {
+    const yes = window.confirm(`Delete repository "${repoKey}" from registry?`);
+    if (!yes) {
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await fetch(`${apiBase}/repos?key=${encodeURIComponent(repoKey)}`, {
+        method: "DELETE"
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.error || "Failed to delete repo");
+      }
+      await loadRepos();
+      setStatusText(`Deleted repo ${repoKey}`);
     } catch (err) {
       setStatusText(errorMessage(err));
     } finally {
@@ -245,6 +315,76 @@ export default function HomePage() {
 
       <section className="grid">
         <article className="card">
+          <h2>Repository Registry</h2>
+          <form onSubmit={createRepo} className="stack">
+            <label className="label">Repo Key</label>
+            <input
+              className="input"
+              placeholder="api"
+              value={newRepoKey}
+              onChange={(e) => setNewRepoKey(e.target.value)}
+              required
+            />
+            <label className="label">Repo Path</label>
+            <input
+              className="input"
+              placeholder="/home/ayush/code/api"
+              value={newRepoPath}
+              onChange={(e) => setNewRepoPath(e.target.value)}
+              required
+            />
+            <label className="label">Pre-Start Script Path (optional)</label>
+            <input
+              className="input"
+              placeholder="scripts/pre-start.sh"
+              value={newRepoPreStartScript}
+              onChange={(e) => setNewRepoPreStartScript(e.target.value)}
+            />
+            <label className="label">Run Script Path (optional)</label>
+            <input
+              className="input"
+              placeholder="scripts/run.sh"
+              value={newRepoRunScript}
+              onChange={(e) => setNewRepoRunScript(e.target.value)}
+            />
+            <label className="label">Readiness Check Script Path (optional)</label>
+            <input
+              className="input"
+              placeholder="scripts/readiness.sh"
+              value={newRepoReadinessCheck}
+              onChange={(e) => setNewRepoReadinessCheck(e.target.value)}
+            />
+            <button className="btn primary" type="submit" disabled={busy}>
+              Add Repo
+            </button>
+          </form>
+          <label className="label">Registered Repos</label>
+          <div className="repoList">
+            {repos.length === 0 ? (
+              <p className="muted">No repos registered yet.</p>
+            ) : (
+              repos.map((repo) => (
+                <div key={repo.key} className="repoRow">
+                  <span>{repo.key}</span>
+                  <small>{repo.path}</small>
+                  {repo.pre_start_script ? <small>pre-start: {repo.pre_start_script}</small> : null}
+                  {repo.run_script ? <small>run: {repo.run_script}</small> : null}
+                  {repo.readiness_check ? <small>readiness: {repo.readiness_check}</small> : null}
+                  <button
+                    className="btn danger"
+                    type="button"
+                    onClick={() => void deleteRepo(repo.key)}
+                    disabled={busy}
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </article>
+
+        <article className="card">
           <h2>Create Feature</h2>
           <form onSubmit={createFeature}>
             <label className="label">Feature Name</label>
@@ -258,17 +398,21 @@ export default function HomePage() {
 
             <label className="label">Repos ({selectedCount} selected)</label>
             <div className="repoList">
-              {repos.map((repo) => (
-                <label key={repo.key} className="repoRow">
-                  <input
-                    type="checkbox"
-                    checked={selectedRepoKeys.includes(repo.key)}
-                    onChange={() => toggleRepo(repo.key)}
-                  />
-                  <span>{repo.key}</span>
-                  <small>{repo.path}</small>
-                </label>
-              ))}
+              {repos.length === 0 ? (
+                <p className="muted">Add repos in Repository Registry first.</p>
+              ) : (
+                repos.map((repo) => (
+                  <label key={repo.key} className="repoRow">
+                    <input
+                      type="checkbox"
+                      checked={selectedRepoKeys.includes(repo.key)}
+                      onChange={() => toggleRepo(repo.key)}
+                    />
+                    <span>{repo.key}</span>
+                    <small>{repo.path}</small>
+                  </label>
+                ))
+              )}
             </div>
 
             <button className="btn primary" type="submit" disabled={busy}>
@@ -342,7 +486,7 @@ export default function HomePage() {
               <div className="stack">
                 <label className="label">Add Repository To Feature</label>
                 {addableRepos.length === 0 ? (
-                  <p className="muted">All configured repos are already attached.</p>
+                  <p className="muted">All registered repos are already attached.</p>
                 ) : (
                   <div className="actions">
                     <select

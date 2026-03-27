@@ -34,7 +34,6 @@ worktreectl server --addr :8080
 - `internal/service/service.go`: shared business logic used by CLI and API.
 - `internal/apiserver/apiserver.go`: HTTP API routes backed by service.
 - `internal/apiserver/apiserver.go`: HTTP + websocket API routes backed by service.
-- `internal/config/repos.go`: YAML config path resolution + repo map loader.
 - `internal/gitops/gitops.go`: git command wrappers (`branch`, `worktree`).
 - `internal/tmuxops/tmuxops.go`: tmux session create/kill/attach helpers.
 - `internal/registry/registry.go`: registry path resolution + JSON load/save.
@@ -44,7 +43,7 @@ worktreectl server --addr :8080
 ## Design Decisions
 
 - V1 is dependency-light (stdlib only; no Cobra yet).
-- Repo paths are read from user-provided YAML.
+- Repo definitions are persisted in the registry JSON and managed via API/UI.
 - Registry uses one local JSON file:
   - `~/.config/worktree-cli/features.json`
 - `feature create` attempts rollback on partial failures.
@@ -52,22 +51,12 @@ worktreectl server --addr :8080
 - Session and launch command are stored in registry for inspect/delete flows.
 - Business logic is not duplicated across CLI/API (shared service package).
 
-## Repo Config
+## Repo Registry
 
-- Default config file:
-  - `~/.config/worktree-cli/config.yaml`
-- Override options:
-  - CLI flag: `--config /path/to/config.yaml`
-  - Env var: `WORKTREE_CLI_CONFIG=/path/to/config.yaml`
-
-Expected YAML shape:
-
-```yaml
-repos:
-  api: /abs/path/to/api
-  web: /abs/path/to/web
-  worker: /abs/path/to/worker
-```
+- Repos are stored under `repos` in `~/.config/worktree-cli/features.json`.
+- Add/remove repos via API:
+  - `POST /api/repos`
+  - `DELETE /api/repos?key=<repo-key>`
 
 ## Development Commands
 
@@ -106,7 +95,7 @@ go build -o ~/.keploy/bin/worktreectl ./cmd/worktreectl
 
 ## Operational Notes
 
-- On first setup, create/update `~/.config/worktree-cli/config.yaml`.
+- On first setup, register repos via UI/API before running `feature create`.
 - Ensure `tmux` and `claude` are installed and available in PATH.
 - API supports CORS for local frontend development.
 - Websocket endpoint `/api/ws/feature?name=<feature>` streams tmux pane output and accepts command messages.

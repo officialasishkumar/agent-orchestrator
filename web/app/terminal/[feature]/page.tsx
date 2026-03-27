@@ -11,6 +11,34 @@ type InspectInfo = {
   root_tmp_path: string;
 };
 
+type RepoWorktree = {
+  repo_key: string;
+  source_repo_path: string;
+  worktree_path: string;
+  branch_name: string;
+};
+
+type FeatureRecord = {
+  feature_name: string;
+  repos: RepoWorktree[];
+};
+
+type RepoScriptStepStatus = {
+  script_path?: string;
+  status: string;
+  message?: string;
+};
+
+type StartRepoForFeatureResult = {
+  feature_name: string;
+  repo_key: string;
+  worktree_path: string;
+  pre_start: RepoScriptStepStatus;
+  run_script: RepoScriptStepStatus;
+  readiness_check: RepoScriptStepStatus;
+  running: boolean;
+};
+
 type WSMessage = {
   type: string;
   content: string;
@@ -27,6 +55,10 @@ export default function TerminalPage() {
   const featureName = decodeURIComponent(params.feature || "");
 
   const [inspectInfo, setInspectInfo] = useState<InspectInfo | null>(null);
+  const [featureRecord, setFeatureRecord] = useState<FeatureRecord | null>(null);
+  const [repoRunResults, setRepoRunResults] = useState<Record<string, StartRepoForFeatureResult>>({});
+  const [activeRepoKey, setActiveRepoKey] = useState("");
+  const [startingRepoKey, setStartingRepoKey] = useState("");
   const [terminalOutput, setTerminalOutput] = useState("");
   const [terminalInput, setTerminalInput] = useState("");
   const [status, setStatus] = useState<"connecting" | "open" | "closed">("connecting");
@@ -51,6 +83,10 @@ export default function TerminalPage() {
       return;
     }
     void loadInspect(featureName);
+    void loadFeature(featureName);
+    setRepoRunResults({});
+    setActiveRepoKey("");
+    setStartingRepoKey("");
     connect(featureName);
     return () => disconnect();
   }, [featureName]);
@@ -84,6 +120,52 @@ export default function TerminalPage() {
       setInspectInfo(payload.inspect);
     } catch (err) {
       setStatusText(errorMessage(err));
+    }
+  }
+
+  async function loadFeature(name: string) {
+    try {
+      const res = await fetch(`${apiBase}/feature?name=${encodeURIComponent(name)}`);
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.error || "Failed to load feature");
+      }
+      setFeatureRecord(payload.feature || null);
+    } catch (err) {
+      setStatusText(errorMessage(err));
+    }
+  }
+
+  async function runRepo(repoKey: string) {
+    if (!featureName) {
+      return;
+    }
+    setStartingRepoKey(repoKey);
+    setActiveRepoKey(repoKey);
+    try {
+      const res = await fetch(`${apiBase}/feature/repo/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          feature_name: featureName,
+          repo_key: repoKey
+        })
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.error || "Failed to run repo scripts");
+      }
+      const result = payload.result as StartRepoForFeatureResult;
+      setRepoRunResults((prev) => ({ ...prev, [repoKey]: result }));
+      setStatusText(
+        result.running
+          ? `${repoKey} marked running`
+          : `${repoKey} failed readiness/startup checks`
+      );
+    } catch (err) {
+      setStatusText(errorMessage(err));
+    } finally {
+      setStartingRepoKey("");
     }
   }
 
@@ -335,9 +417,77 @@ export default function TerminalPage() {
               </p>
             </div>
           )}
+          <label className="label">Repo Runtime</label>
+          {!featureRecord || featureRecord.repos.length === 0 ? (
+            <p className="muted">No repos attached to this feature.</p>
+          ) : (
+            <div className="stack">
+              {featureRecord.repos.map((repo) => {
+                const runResult = repoRunResults[repo.repo_key];
+                return (
+                  <div key={repo.repo_key} className="repoRunRow">
+                    <div className="stack">
+                      <strong>{repo.repo_key}</strong>
+                      <small>{repo.worktree_path}</small>
+                      {runResult ? (
+                        <small className={runResult.running ? "okText" : "errText"}>
+                          {runResult.running ? "running" : "not running"}
+                        </small>
+                      ) : (
+                        <small className="muted">Not started yet</small>
+                      )}
+                    </div>
+                    <div className="actions">
+                      <button
+                        className="btn subtle"
+                        type="button"
+                        onClick={() => setActiveRepoKey(repo.repo_key)}
+                      >
+                        Details
+                      </button>
+                      <button
+                        className="btn primary"
+                        type="button"
+                        onClick={() => void runRepo(repo.repo_key)}
+                        disabled={startingRepoKey === repo.repo_key}
+                      >
+                        {startingRepoKey === repo.repo_key ? "Running..." : "Run Repo"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {activeRepoKey && repoRunResults[activeRepoKey] ? (
+            <div className="stack">
+              <label className="label">Startup Detail: {activeRepoKey}</label>
+              {renderStep("Pre-Start", repoRunResults[activeRepoKey].pre_start)}
+              {renderStep("Run Script", repoRunResults[activeRepoKey].run_script)}
+              {renderStep("Readiness", repoRunResults[activeRepoKey].readiness_check)}
+            </div>
+          ) : null}
         </article>
       </section>
     </main>
+  );
+}
+
+function renderStep(label: string, step: RepoScriptStepStatus) {
+  return (
+    <div className="stepBlock">
+      <p>
+        <strong>{label}:</strong> {step.status}
+      </p>
+      {step.script_path ? (
+        <p>
+          <strong>Script:</strong> <code>{step.script_path}</code>
+        </p>
+      ) : (
+        <p className="muted">Script not configured</p>
+      )}
+      {step.message ? <p className="muted">{step.message}</p> : null}
+    </div>
   );
 }
 

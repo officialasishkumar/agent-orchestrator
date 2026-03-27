@@ -53,6 +53,7 @@ func NewHandler(manager *service.Manager, logger *zap.Logger) http.Handler {
 	mux.HandleFunc("/api/features", h.handleFeatures)
 	mux.HandleFunc("/api/feature", h.handleFeature)
 	mux.HandleFunc("/api/feature/repo", h.handleFeatureRepo)
+	mux.HandleFunc("/api/feature/repo/start", h.handleStartFeatureRepo)
 	mux.HandleFunc("/api/feature/inspect", h.handleInspect)
 	mux.HandleFunc("/api/ws/feature", h.handleFeatureWS)
 
@@ -68,20 +69,46 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleRepos(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		repos, err := h.manager.AvailableRepoConfigs()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"registry_path": h.manager.RegistryPath(),
+			"repos":         repos,
+		})
+	case http.MethodPost:
+		var req service.CreateRepoInput
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		repo, err := h.manager.CreateRepo(req)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]interface{}{
+			"repo":          repo,
+			"registry_path": h.manager.RegistryPath(),
+		})
+	case http.MethodDelete:
+		repoKey := strings.TrimSpace(r.URL.Query().Get("key"))
+		if repoKey == "" {
+			writeError(w, http.StatusBadRequest, "missing query param: key")
+			return
+		}
+		if err := h.manager.DeleteRepo(repoKey); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
 	}
-
-	repos, err := h.manager.AvailableRepoConfigs()
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"config_path": h.manager.ConfigPath(),
-		"repos":       repos,
-	})
 }
 
 func (h *Handler) handleFeatures(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +197,28 @@ func (h *Handler) handleFeatureRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"feature":       record,
+		"registry_path": h.manager.RegistryPath(),
+	})
+}
+
+func (h *Handler) handleStartFeatureRepo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req service.StartRepoForFeatureInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	result, err := h.manager.StartRepoForFeature(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"result":        result,
 		"registry_path": h.manager.RegistryPath(),
 	})
 }
@@ -460,6 +509,15 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 			snapshot, err := tmuxops.CapturePane(info.TmuxSession, captureLines)
 			if err != nil {
+				exists, existsErr := tmuxops.SessionExists(info.TmuxSession)
+				if existsErr == nil && !exists {
+					h.logger.Info("ws session ended",
+						zap.String("feature", featureName),
+						zap.String("session", info.TmuxSession),
+					)
+					_ = conn.WriteJSON(wsMessage{Type: "status", Content: "tmux session ended"})
+					return
+				}
 				h.logger.Error("ws capture pane failed",
 					zap.String("feature", featureName),
 					zap.String("session", info.TmuxSession),

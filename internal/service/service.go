@@ -1,17 +1,18 @@
 package service
 
 import (
-	"agent-orchestrator/internal/config"
 	"agent-orchestrator/internal/gitops"
 	"agent-orchestrator/internal/model"
 	"agent-orchestrator/internal/registry"
 	"agent-orchestrator/internal/tmuxops"
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -24,14 +25,18 @@ const (
 	DefaultWorkspaceRootDir = "dev-workspaces"
 	DefaultClaudeCmd        = "claude"
 	DefaultTmuxSessionPrefx = "wtc"
+	readinessAttempts       = 10
+	readinessInterval       = 2 * time.Second
+	scriptTimeout           = 90 * time.Second
+	maxScriptOutputChars    = 600
 )
 
 const ClaudeCmdEnvVar = "WORKTREE_CLI_CLAUDE_CMD"
 
 var featureNameSegmentPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+var repoKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 type ManagerOptions struct {
-	ConfigPath        string
 	RegistryPath      string
 	BranchPrefix      string
 	WorkspaceRootDir  string
@@ -41,7 +46,6 @@ type ManagerOptions struct {
 
 type Manager struct {
 	store             *registry.Store
-	configPath        string
 	branchPrefix      string
 	workspaceRootDir  string
 	claudeCommand     string
@@ -59,8 +63,40 @@ type AddRepoToFeatureInput struct {
 }
 
 type RepoConfig struct {
-	Key  string `json:"key"`
-	Path string `json:"path"`
+	Key            string `json:"key"`
+	Path           string `json:"path"`
+	PreStartScript string `json:"pre_start_script,omitempty"`
+	RunScript      string `json:"run_script,omitempty"`
+	ReadinessCheck string `json:"readiness_check,omitempty"`
+}
+
+type CreateRepoInput struct {
+	Key            string `json:"key"`
+	Path           string `json:"path"`
+	PreStartScript string `json:"pre_start_script,omitempty"`
+	RunScript      string `json:"run_script,omitempty"`
+	ReadinessCheck string `json:"readiness_check,omitempty"`
+}
+
+type StartRepoForFeatureInput struct {
+	FeatureName string `json:"feature_name"`
+	RepoKey     string `json:"repo_key"`
+}
+
+type RepoScriptStepStatus struct {
+	ScriptPath string `json:"script_path,omitempty"`
+	Status     string `json:"status"`
+	Message    string `json:"message,omitempty"`
+}
+
+type StartRepoForFeatureResult struct {
+	FeatureName    string               `json:"feature_name"`
+	RepoKey        string               `json:"repo_key"`
+	WorktreePath   string               `json:"worktree_path"`
+	PreStart       RepoScriptStepStatus `json:"pre_start"`
+	RunScript      RepoScriptStepStatus `json:"run_script"`
+	ReadinessCheck RepoScriptStepStatus `json:"readiness_check"`
+	Running        bool                 `json:"running"`
 }
 
 type InspectInfo struct {
@@ -83,11 +119,6 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 			return nil, fmt.Errorf("resolve default registry path failed: %w", err)
 		}
 		storePath = defaultPath
-	}
-
-	configPath, err := config.ResolveConfigPath(opts.ConfigPath)
-	if err != nil {
-		return nil, fmt.Errorf("resolve config path failed: %w", err)
 	}
 
 	branchPrefix := strings.TrimSpace(opts.BranchPrefix)
@@ -115,7 +146,6 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	return &Manager{
 		store:             registry.NewStore(storePath),
-		configPath:        configPath,
 		branchPrefix:      branchPrefix,
 		workspaceRootDir:  workspaceRootDir,
 		claudeCommand:     claudeCommand,
@@ -127,34 +157,132 @@ func (m *Manager) RegistryPath() string {
 	return m.store.Path()
 }
 
-func (m *Manager) ConfigPath() string {
-	return m.configPath
-}
-
 func (m *Manager) ClaudeCommand() string {
 	return m.claudeCommand
 }
 
 func (m *Manager) AvailableRepos() (map[string]string, []string, error) {
-	repoMap, err := config.LoadRepos(m.configPath)
+	reg, err := m.store.Load()
 	if err != nil {
 		return nil, nil, err
 	}
-	repoKeys := config.SortedRepoKeys(repoMap)
+
+	repoMap := make(map[string]string, len(reg.Repos))
+	for _, repo := range reg.Repos {
+		if _, exists := repoMap[repo.Key]; exists {
+			return nil, nil, fmt.Errorf("duplicate repo key %q in registry", repo.Key)
+		}
+		repoMap[repo.Key] = repo.Path
+	}
+
+	repoKeys := make([]string, 0, len(repoMap))
+	for key := range repoMap {
+		repoKeys = append(repoKeys, key)
+	}
+	sort.Strings(repoKeys)
 	return repoMap, repoKeys, nil
 }
 
 func (m *Manager) AvailableRepoConfigs() ([]RepoConfig, error) {
-	repoMap, repoKeys, err := m.AvailableRepos()
+	reg, err := m.store.Load()
 	if err != nil {
 		return nil, err
 	}
 
-	out := make([]RepoConfig, 0, len(repoKeys))
-	for _, key := range repoKeys {
-		out = append(out, RepoConfig{Key: key, Path: repoMap[key]})
+	entries := append([]model.RepoRecord(nil), reg.Repos...)
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Key < entries[j].Key
+	})
+
+	out := make([]RepoConfig, 0, len(entries))
+	for _, repo := range entries {
+		out = append(out, RepoConfig{
+			Key:            repo.Key,
+			Path:           repo.Path,
+			PreStartScript: repo.PreStartScript,
+			RunScript:      repo.RunScript,
+			ReadinessCheck: repo.ReadinessCheck,
+		})
 	}
 	return out, nil
+}
+
+func (m *Manager) CreateRepo(input CreateRepoInput) (RepoConfig, error) {
+	key := strings.TrimSpace(input.Key)
+	if key == "" {
+		return RepoConfig{}, errors.New("repo key cannot be empty")
+	}
+	if !repoKeyPattern.MatchString(key) {
+		return RepoConfig{}, errors.New("repo key can only contain letters, numbers, dot, underscore, and hyphen")
+	}
+
+	repoPath := strings.TrimSpace(input.Path)
+	if repoPath == "" {
+		return RepoConfig{}, errors.New("repo path cannot be empty")
+	}
+	repoPath = expandHome(repoPath)
+	preStartScript := strings.TrimSpace(input.PreStartScript)
+	runScript := strings.TrimSpace(input.RunScript)
+	readinessCheck := strings.TrimSpace(input.ReadinessCheck)
+	absPath, err := filepath.Abs(repoPath)
+	if err != nil {
+		return RepoConfig{}, fmt.Errorf("resolve repo path %q failed: %w", repoPath, err)
+	}
+	if err := gitops.EnsureGitRepo(absPath); err != nil {
+		return RepoConfig{}, err
+	}
+
+	reg, err := m.store.Load()
+	if err != nil {
+		return RepoConfig{}, fmt.Errorf("load registry failed: %w", err)
+	}
+	if findRepoIndex(reg, key) >= 0 {
+		return RepoConfig{}, fmt.Errorf("repo key %q already exists", key)
+	}
+
+	repo := model.RepoRecord{
+		Key:            key,
+		Path:           absPath,
+		PreStartScript: preStartScript,
+		RunScript:      runScript,
+		ReadinessCheck: readinessCheck,
+	}
+	reg.Repos = append(reg.Repos, repo)
+	sort.Slice(reg.Repos, func(i, j int) bool {
+		return reg.Repos[i].Key < reg.Repos[j].Key
+	})
+	if err := m.store.Save(reg); err != nil {
+		return RepoConfig{}, fmt.Errorf("save registry failed: %w", err)
+	}
+	return RepoConfig{
+		Key:            repo.Key,
+		Path:           repo.Path,
+		PreStartScript: repo.PreStartScript,
+		RunScript:      repo.RunScript,
+		ReadinessCheck: repo.ReadinessCheck,
+	}, nil
+}
+
+func (m *Manager) DeleteRepo(repoKey string) error {
+	key := strings.TrimSpace(repoKey)
+	if key == "" {
+		return errors.New("repo key cannot be empty")
+	}
+
+	reg, err := m.store.Load()
+	if err != nil {
+		return fmt.Errorf("load registry failed: %w", err)
+	}
+	idx := findRepoIndex(reg, key)
+	if idx < 0 {
+		return fmt.Errorf("repo key %q not found", key)
+	}
+
+	reg.Repos = append(reg.Repos[:idx], reg.Repos[idx+1:]...)
+	if err := m.store.Save(reg); err != nil {
+		return fmt.Errorf("save registry failed: %w", err)
+	}
+	return nil
 }
 
 func (m *Manager) ListFeatures() ([]model.FeatureRecord, error) {
@@ -249,7 +377,7 @@ func (m *Manager) CreateFeature(input CreateFeatureInput) (model.FeatureRecord, 
 			return model.FeatureRecord{}, withRollback(err, rollbackWarnings)
 		}
 		if !branchExists {
-			if err := gitops.CreateBranch(repoPath, branchName); err != nil {
+			if err := gitops.CreateBranchFromOriginMain(repoPath, branchName); err != nil {
 				rollbackWarnings := m.rollbackCreate(createdWorktrees, createdBranches, rootTmpPath, "")
 				return model.FeatureRecord{}, withRollback(err, rollbackWarnings)
 			}
@@ -356,7 +484,7 @@ func (m *Manager) AddRepoToFeature(input AddRepoToFeatureInput) (model.FeatureRe
 		return model.FeatureRecord{}, err
 	}
 	if !branchExists {
-		if err := gitops.CreateBranch(repoPath, branchName); err != nil {
+		if err := gitops.CreateBranchFromOriginMain(repoPath, branchName); err != nil {
 			return model.FeatureRecord{}, err
 		}
 		branchCreated = true
@@ -414,6 +542,121 @@ func (m *Manager) AddRepoToFeature(input AddRepoToFeatureInput) (model.FeatureRe
 	return feature, nil
 }
 
+func (m *Manager) StartRepoForFeature(input StartRepoForFeatureInput) (StartRepoForFeatureResult, error) {
+	featureName := strings.TrimSpace(input.FeatureName)
+	repoKey := strings.TrimSpace(input.RepoKey)
+	if featureName == "" {
+		return StartRepoForFeatureResult{}, errors.New("feature name cannot be empty")
+	}
+	if repoKey == "" {
+		return StartRepoForFeatureResult{}, errors.New("repo key cannot be empty")
+	}
+
+	reg, err := m.store.Load()
+	if err != nil {
+		return StartRepoForFeatureResult{}, fmt.Errorf("load registry failed: %w", err)
+	}
+	featureIdx := findFeatureIndex(reg, featureName)
+	if featureIdx < 0 {
+		return StartRepoForFeatureResult{}, fmt.Errorf("feature %q not found", featureName)
+	}
+	repoIdx := findRepoIndex(reg, repoKey)
+	if repoIdx < 0 {
+		return StartRepoForFeatureResult{}, fmt.Errorf("repo key %q not found", repoKey)
+	}
+
+	repoCfg := reg.Repos[repoIdx]
+	feature := reg.Features[featureIdx]
+	worktreePath := ""
+	for _, repo := range feature.Repos {
+		if repo.RepoKey == repoKey {
+			worktreePath = repo.WorktreePath
+			break
+		}
+	}
+	if worktreePath == "" {
+		return StartRepoForFeatureResult{}, fmt.Errorf("repo %q is not attached to feature %q", repoKey, featureName)
+	}
+	if _, err := os.Stat(worktreePath); err != nil {
+		return StartRepoForFeatureResult{}, fmt.Errorf("worktree path %q is not accessible: %w", worktreePath, err)
+	}
+
+	result := StartRepoForFeatureResult{
+		FeatureName:  featureName,
+		RepoKey:      repoKey,
+		WorktreePath: worktreePath,
+		PreStart: RepoScriptStepStatus{
+			ScriptPath: repoCfg.PreStartScript,
+			Status:     "not_configured",
+		},
+		RunScript: RepoScriptStepStatus{
+			ScriptPath: repoCfg.RunScript,
+			Status:     "not_configured",
+		},
+		ReadinessCheck: RepoScriptStepStatus{
+			ScriptPath: repoCfg.ReadinessCheck,
+			Status:     "not_configured",
+		},
+		Running: false,
+	}
+
+	if strings.TrimSpace(repoCfg.PreStartScript) != "" {
+		preOutput, preErr := runScriptOnce(repoCfg.PreStartScript, worktreePath, scriptTimeout)
+		if preErr != nil {
+			result.PreStart.Status = "failed"
+			result.PreStart.Message = formatScriptMessage(fmt.Sprintf("pre-start failed: %v", preErr), preOutput)
+			return result, nil
+		}
+		result.PreStart.Status = "passed"
+		result.PreStart.Message = formatScriptMessage("pre-start passed", preOutput)
+	}
+
+	if strings.TrimSpace(repoCfg.RunScript) != "" {
+		logPath, runErr := startScriptDetached(repoCfg.RunScript, worktreePath, featureName, repoKey)
+		if runErr != nil {
+			result.RunScript.Status = "failed"
+			result.RunScript.Message = runErr.Error()
+			return result, nil
+		}
+		result.RunScript.Status = "started"
+		result.RunScript.Message = fmt.Sprintf("run script started (logs: %s)", logPath)
+	}
+
+	if strings.TrimSpace(repoCfg.ReadinessCheck) == "" {
+		result.Running = true
+		result.ReadinessCheck.Message = "no readiness-check configured; marked running"
+		return result, nil
+	}
+
+	var lastOutput string
+	var lastCheckErr error
+	for attempt := 1; attempt <= readinessAttempts; attempt++ {
+		output, checkErr := runScriptOnce(repoCfg.ReadinessCheck, worktreePath, scriptTimeout)
+		lastOutput = output
+		lastCheckErr = checkErr
+		if checkErr == nil {
+			result.ReadinessCheck.Status = "passed"
+			result.ReadinessCheck.Message = formatScriptMessage(
+				fmt.Sprintf("readiness passed on attempt %d/%d", attempt, readinessAttempts),
+				output,
+			)
+			result.Running = true
+			return result, nil
+		}
+		if attempt < readinessAttempts {
+			time.Sleep(readinessInterval)
+		}
+	}
+
+	result.ReadinessCheck.Status = "failed"
+	result.ReadinessCheck.Message = formatScriptMessage(
+		fmt.Sprintf("readiness failed after %d attempts: %v", readinessAttempts, lastCheckErr),
+		lastOutput,
+	)
+	result.Running = false
+	return result, nil
+}
+
 func (m *Manager) DeleteFeature(featureName string, force bool) error {
 	reg, err := m.store.Load()
 	if err != nil {
@@ -443,6 +686,13 @@ func (m *Manager) DeleteFeature(featureName string, force bool) error {
 			continue
 		}
 		if err := gitops.RemoveWorktree(repo.SourceRepoPath, repo.WorktreePath, force); err != nil {
+			if force {
+				if rmErr := os.RemoveAll(repo.WorktreePath); rmErr != nil {
+					failures = append(failures, fmt.Sprintf("%s: %v; fallback remove path failed: %v", repo.RepoKey, err, rmErr))
+					continue
+				}
+				continue
+			}
 			failures = append(failures, fmt.Sprintf("%s: %v", repo.RepoKey, err))
 		}
 	}
@@ -521,6 +771,15 @@ func findFeatureIndex(reg *model.Registry, featureName string) int {
 	return -1
 }
 
+func findRepoIndex(reg *model.Registry, repoKey string) int {
+	for i, repo := range reg.Repos {
+		if repo.Key == repoKey {
+			return i
+		}
+	}
+	return -1
+}
+
 func (m *Manager) branchNameFromFeature(featureName string) string {
 	if strings.Contains(featureName, "/") {
 		return featureName
@@ -589,4 +848,97 @@ func withRollback(cause error, warnings []string) error {
 		return cause
 	}
 	return fmt.Errorf("%w; rollback warnings:\n- %s", cause, strings.Join(warnings, "\n- "))
+}
+
+func runScriptOnce(scriptPath string, worktreePath string, timeout time.Duration) (string, error) {
+	resolvedPath := resolveScriptPath(scriptPath, worktreePath)
+	if _, err := os.Stat(resolvedPath); err != nil {
+		return "", fmt.Errorf("script path %q is not accessible: %w", resolvedPath, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "bash", resolvedPath)
+	cmd.Dir = worktreePath
+	outputBytes, err := cmd.CombinedOutput()
+	output := strings.TrimSpace(string(outputBytes))
+	if ctx.Err() == context.DeadlineExceeded {
+		if output == "" {
+			output = "timeout exceeded"
+		} else {
+			output = output + "\ntimeout exceeded"
+		}
+		return output, fmt.Errorf("script timed out after %s", timeout)
+	}
+	if err != nil {
+		return output, err
+	}
+	return output, nil
+}
+
+func startScriptDetached(scriptPath string, worktreePath string, featureName string, repoKey string) (string, error) {
+	resolvedPath := resolveScriptPath(scriptPath, worktreePath)
+	if _, err := os.Stat(resolvedPath); err != nil {
+		return "", fmt.Errorf("run script path %q is not accessible: %w", resolvedPath, err)
+	}
+
+	logDir := filepath.Join(os.TempDir(), "worktree-cli", "repo-runtime-logs", WorkspaceKeyFromFeature(featureName))
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return "", fmt.Errorf("create log directory failed: %w", err)
+	}
+	logPath := filepath.Join(logDir, fmt.Sprintf("%s-%d.log", repoKey, time.Now().Unix()))
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return "", fmt.Errorf("open log file failed: %w", err)
+	}
+
+	cmd := exec.Command("bash", resolvedPath)
+	cmd.Dir = worktreePath
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return "", fmt.Errorf("start run script failed: %w", err)
+	}
+	_ = cmd.Process.Release()
+	_ = logFile.Close()
+	return logPath, nil
+}
+
+func resolveScriptPath(scriptPath string, worktreePath string) string {
+	candidate := expandHome(strings.TrimSpace(scriptPath))
+	if filepath.IsAbs(candidate) {
+		return filepath.Clean(candidate)
+	}
+	return filepath.Clean(filepath.Join(worktreePath, candidate))
+}
+
+func formatScriptMessage(prefix string, output string) string {
+	output = strings.TrimSpace(output)
+	if output == "" {
+		return prefix
+	}
+	if len(output) > maxScriptOutputChars {
+		output = output[:maxScriptOutputChars] + "..."
+	}
+	return fmt.Sprintf("%s: %s", prefix, output)
+}
+
+func expandHome(path string) string {
+	if path == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return path
+		}
+		return home
+	}
+	if strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return path
+		}
+		return filepath.Join(home, path[2:])
+	}
+	return path
 }
