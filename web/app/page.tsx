@@ -23,6 +23,8 @@ type FeatureRecord = {
   created_at: string;
   root_tmp_path: string;
   tmux_session_name?: string;
+  session_provider?: string;
+  session_launch_cmd?: string;
   claude_launch_cmd?: string;
   tmux_session_ready?: boolean;
   repos: RepoWorktree[];
@@ -47,6 +49,7 @@ export default function HomePage() {
   const [newRepoReadinessCheck, setNewRepoReadinessCheck] = useState("");
   const [features, setFeatures] = useState<FeatureRecord[]>([]);
   const [featureName, setFeatureName] = useState("");
+  const [sessionProvider, setSessionProvider] = useState("claude");
   const [selectedFeature, setSelectedFeature] = useState<FeatureRecord | null>(null);
   const [inspectInfo, setInspectInfo] = useState<InspectInfo | null>(null);
   const [statusText, setStatusText] = useState("Ready");
@@ -122,7 +125,8 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           feature_name: featureName.trim(),
-          repo_keys: selectedRepoKeys
+          repo_keys: selectedRepoKeys,
+          session_provider: sessionProvider
         })
       });
       const payload = await res.json();
@@ -395,6 +399,16 @@ export default function HomePage() {
               onChange={(e) => setFeatureName(e.target.value)}
               required
             />
+            <label className="label">Session Provider</label>
+            <select
+              className="input"
+              value={sessionProvider}
+              onChange={(e) => setSessionProvider(e.target.value)}
+              required
+            >
+              <option value="claude">claude</option>
+              <option value="codex">codex</option>
+            </select>
 
             <label className="label">Repos ({selectedCount} selected)</label>
             <div className="repoList">
@@ -481,7 +495,10 @@ export default function HomePage() {
                 <strong>Tmux:</strong> {selectedFeature.tmux_session_name || "-"}
               </p>
               <p>
-                <strong>Claude Command:</strong> {selectedFeature.claude_launch_cmd || "-"}
+                <strong>Session Provider:</strong> {selectedFeature.session_provider || "claude"}
+              </p>
+              <p>
+                <strong>Session Command:</strong> {selectedFeature.session_launch_cmd || selectedFeature.claude_launch_cmd || "-"}
               </p>
               <div className="stack">
                 <label className="label">Add Repository To Feature</label>

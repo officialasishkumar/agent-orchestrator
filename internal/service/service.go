@@ -7,6 +7,7 @@ import (
 	"agent-orchestrator/internal/tmuxops"
 	"context"
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,23 +16,39 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
 	DefaultBranchPrefix     = "feature/"
-	DefaultWorkspaceRootDir = "dev-workspaces"
+	DefaultWorkspaceRootDir = "parallel-workspace"
+	DefaultSessionProvider  = SessionProviderClaude
 	DefaultClaudeCmd        = "claude"
+	DefaultCodexCmd         = "codex"
 	DefaultTmuxSessionPrefx = "wtc"
 	readinessAttempts       = 10
 	readinessInterval       = 2 * time.Second
 	scriptTimeout           = 90 * time.Second
 	maxScriptOutputChars    = 600
+	defaultRepoLogLines     = 200
+	maxRepoLogLines         = 5000
+	maxRepoLogChars         = 40000
+	maxPastedImageBytes     = 20 * 1024 * 1024
+	repoStopGracePeriod     = 8 * time.Second
+	repoStopForceWait       = 2 * time.Second
 )
 
-const ClaudeCmdEnvVar = "WORKTREE_CLI_CLAUDE_CMD"
+const (
+	SessionProviderClaude = "claude"
+	SessionProviderCodex  = "codex"
+	ClaudeCmdEnvVar       = "WORKTREE_CLI_CLAUDE_CMD"
+	CodexCmdEnvVar        = "WORKTREE_CLI_CODEX_CMD"
+	WorkspaceRootEnvVar   = "WORKTREE_CLI_WORKSPACE_ROOT"
+)
 
 var featureNameSegmentPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 var repoKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -41,6 +58,7 @@ type ManagerOptions struct {
 	BranchPrefix      string
 	WorkspaceRootDir  string
 	ClaudeCommand     string
+	CodexCommand      string
 	TmuxSessionPrefix string
 }
 
@@ -49,12 +67,14 @@ type Manager struct {
 	branchPrefix      string
 	workspaceRootDir  string
 	claudeCommand     string
+	codexCommand      string
 	tmuxSessionPrefix string
 }
 
 type CreateFeatureInput struct {
-	FeatureName string   `json:"feature_name"`
-	RepoKeys    []string `json:"repo_keys"`
+	FeatureName     string   `json:"feature_name"`
+	RepoKeys        []string `json:"repo_keys"`
+	SessionProvider string   `json:"session_provider,omitempty"`
 }
 
 type AddRepoToFeatureInput struct {
@@ -83,6 +103,11 @@ type StartRepoForFeatureInput struct {
 	RepoKey     string `json:"repo_key"`
 }
 
+type StopRepoForFeatureInput struct {
+	FeatureName string `json:"feature_name"`
+	RepoKey     string `json:"repo_key"`
+}
+
 type RepoScriptStepStatus struct {
 	ScriptPath string `json:"script_path,omitempty"`
 	Status     string `json:"status"`
@@ -93,10 +118,27 @@ type StartRepoForFeatureResult struct {
 	FeatureName    string               `json:"feature_name"`
 	RepoKey        string               `json:"repo_key"`
 	WorktreePath   string               `json:"worktree_path"`
+	RunLogPath     string               `json:"run_log_path,omitempty"`
 	PreStart       RepoScriptStepStatus `json:"pre_start"`
 	RunScript      RepoScriptStepStatus `json:"run_script"`
 	ReadinessCheck RepoScriptStepStatus `json:"readiness_check"`
 	Running        bool                 `json:"running"`
+}
+
+type RepoRunLogsInput struct {
+	FeatureName string `json:"feature_name"`
+	RepoKey     string `json:"repo_key"`
+	Lines       int    `json:"lines,omitempty"`
+}
+
+type RepoRunLogsResult struct {
+	FeatureName string    `json:"feature_name"`
+	RepoKey     string    `json:"repo_key"`
+	LogPath     string    `json:"log_path"`
+	Content     string    `json:"content"`
+	Lines       int       `json:"lines"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Truncated   bool      `json:"truncated"`
 }
 
 type InspectInfo struct {
@@ -128,7 +170,14 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	workspaceRootDir := strings.TrimSpace(opts.WorkspaceRootDir)
 	if workspaceRootDir == "" {
-		workspaceRootDir = DefaultWorkspaceRootDir
+		workspaceRootDir = strings.TrimSpace(os.Getenv(WorkspaceRootEnvVar))
+	}
+	if workspaceRootDir == "" {
+		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+			workspaceRootDir = filepath.Join(home, DefaultWorkspaceRootDir)
+		} else {
+			workspaceRootDir = filepath.Join(os.TempDir(), DefaultWorkspaceRootDir)
+		}
 	}
 
 	claudeCommand := strings.TrimSpace(opts.ClaudeCommand)
@@ -137,6 +186,14 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 	if claudeCommand == "" {
 		claudeCommand = DefaultClaudeCmd
+	}
+
+	codexCommand := strings.TrimSpace(opts.CodexCommand)
+	if codexCommand == "" {
+		codexCommand = strings.TrimSpace(os.Getenv(CodexCmdEnvVar))
+	}
+	if codexCommand == "" {
+		codexCommand = DefaultCodexCmd
 	}
 
 	tmuxSessionPrefix := strings.TrimSpace(opts.TmuxSessionPrefix)
@@ -149,6 +206,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		branchPrefix:      branchPrefix,
 		workspaceRootDir:  workspaceRootDir,
 		claudeCommand:     claudeCommand,
+		codexCommand:      codexCommand,
 		tmuxSessionPrefix: tmuxSessionPrefix,
 	}, nil
 }
@@ -157,8 +215,34 @@ func (m *Manager) RegistryPath() string {
 	return m.store.Path()
 }
 
+func (m *Manager) workspacePath(workspaceKey string) string {
+	if filepath.IsAbs(m.workspaceRootDir) {
+		return filepath.Join(m.workspaceRootDir, workspaceKey)
+	}
+	return filepath.Join(os.TempDir(), m.workspaceRootDir, workspaceKey)
+}
+
 func (m *Manager) ClaudeCommand() string {
 	return m.claudeCommand
+}
+
+func (m *Manager) CodexCommand() string {
+	return m.codexCommand
+}
+
+func (m *Manager) LaunchCommandForProvider(provider string) (string, error) {
+	normalized, err := NormalizeSessionProvider(provider)
+	if err != nil {
+		return "", err
+	}
+	switch normalized {
+	case SessionProviderClaude:
+		return m.claudeCommand, nil
+	case SessionProviderCodex:
+		return m.codexCommand, nil
+	default:
+		return "", fmt.Errorf("unsupported session provider %q", normalized)
+	}
 }
 
 func (m *Manager) AvailableRepos() (map[string]string, []string, error) {
@@ -332,20 +416,28 @@ func (m *Manager) CreateFeature(input CreateFeatureInput) (model.FeatureRecord, 
 	}
 
 	workspaceKey := WorkspaceKeyFromFeature(input.FeatureName)
-	rootTmpPath := filepath.Join(os.TempDir(), m.workspaceRootDir, workspaceKey)
+	rootTmpPath := m.workspacePath(workspaceKey)
 	if _, statErr := os.Stat(rootTmpPath); statErr == nil {
-		return model.FeatureRecord{}, fmt.Errorf("tmp workspace path already exists: %s", rootTmpPath)
+		return model.FeatureRecord{}, fmt.Errorf("workspace path already exists: %s", rootTmpPath)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return model.FeatureRecord{}, fmt.Errorf("cannot inspect tmp workspace path %s: %w", rootTmpPath, statErr)
+		return model.FeatureRecord{}, fmt.Errorf("cannot inspect workspace path %s: %w", rootTmpPath, statErr)
 	}
 
 	branchName := m.branchNameFromFeature(input.FeatureName)
 	sessionName := m.tmuxSessionNameFromFeature(input.FeatureName)
+	sessionProvider, err := NormalizeSessionProvider(input.SessionProvider)
+	if err != nil {
+		return model.FeatureRecord{}, err
+	}
+	launchCmd, err := m.LaunchCommandForProvider(sessionProvider)
+	if err != nil {
+		return model.FeatureRecord{}, err
+	}
 
 	if err := tmuxops.EnsureTmux(); err != nil {
 		return model.FeatureRecord{}, err
 	}
-	if err := tmuxops.ValidateShellCommand(m.claudeCommand); err != nil {
+	if err := tmuxops.ValidateShellCommand(launchCmd); err != nil {
 		return model.FeatureRecord{}, err
 	}
 	sessionExists, err := tmuxops.SessionExists(sessionName)
@@ -398,7 +490,7 @@ func (m *Manager) CreateFeature(input CreateFeatureInput) (model.FeatureRecord, 
 		})
 	}
 
-	if err := tmuxops.CreateSession(sessionName, rootTmpPath, m.claudeCommand); err != nil {
+	if err := tmuxops.CreateSession(sessionName, rootTmpPath, launchCmd); err != nil {
 		rollbackWarnings := m.rollbackCreate(createdWorktrees, createdBranches, rootTmpPath, sessionName)
 		return model.FeatureRecord{}, withRollback(err, rollbackWarnings)
 	}
@@ -408,7 +500,9 @@ func (m *Manager) CreateFeature(input CreateFeatureInput) (model.FeatureRecord, 
 		CreatedAt:        time.Now().UTC(),
 		RootTmpPath:      rootTmpPath,
 		TmuxSessionName:  sessionName,
-		ClaudeLaunchCmd:  m.claudeCommand,
+		SessionProvider:  sessionProvider,
+		SessionLaunchCmd: launchCmd,
+		ClaudeLaunchCmd:  launchCmd,
 		TmuxSessionReady: true,
 		Repos:            createdWorktrees,
 	}
@@ -568,9 +662,11 @@ func (m *Manager) StartRepoForFeature(input StartRepoForFeatureInput) (StartRepo
 	repoCfg := reg.Repos[repoIdx]
 	feature := reg.Features[featureIdx]
 	worktreePath := ""
-	for _, repo := range feature.Repos {
+	repoWorktreeIdx := -1
+	for i, repo := range feature.Repos {
 		if repo.RepoKey == repoKey {
 			worktreePath = repo.WorktreePath
+			repoWorktreeIdx = i
 			break
 		}
 	}
@@ -585,6 +681,7 @@ func (m *Manager) StartRepoForFeature(input StartRepoForFeatureInput) (StartRepo
 		FeatureName:  featureName,
 		RepoKey:      repoKey,
 		WorktreePath: worktreePath,
+		RunLogPath:   strings.TrimSpace(feature.Repos[repoWorktreeIdx].RunLogPath),
 		PreStart: RepoScriptStepStatus{
 			ScriptPath: repoCfg.PreStartScript,
 			Status:     "not_configured",
@@ -612,14 +709,32 @@ func (m *Manager) StartRepoForFeature(input StartRepoForFeatureInput) (StartRepo
 	}
 
 	if strings.TrimSpace(repoCfg.RunScript) != "" {
-		logPath, runErr := startScriptDetached(repoCfg.RunScript, worktreePath, featureName, repoKey)
+		existingPID := feature.Repos[repoWorktreeIdx].RunPID
+		if existingPID > 0 && isProcessRunning(existingPID) {
+			result.RunScript.Status = "already_running"
+			result.RunScript.Message = fmt.Sprintf("run script already running (pid %d)", existingPID)
+			result.Running = true
+			result.ReadinessCheck.Message = "skipped because run script is already running"
+			return result, nil
+		}
+
+		logPath, runPID, runErr := startScriptDetached(repoCfg.RunScript, worktreePath, featureName, repoKey)
 		if runErr != nil {
 			result.RunScript.Status = "failed"
 			result.RunScript.Message = runErr.Error()
 			return result, nil
 		}
+		feature.Repos[repoWorktreeIdx].RunLogPath = logPath
+		feature.Repos[repoWorktreeIdx].RunPID = runPID
+		reg.Features[featureIdx] = feature
+		if err := m.store.Save(reg); err != nil {
+			result.RunScript.Status = "failed"
+			result.RunScript.Message = fmt.Sprintf("run script started but failed to persist log path: %v", err)
+			return result, nil
+		}
 		result.RunScript.Status = "started"
-		result.RunScript.Message = fmt.Sprintf("run script started (logs: %s)", logPath)
+		result.RunScript.Message = fmt.Sprintf("run script started (pid: %d, logs: %s)", runPID, logPath)
+		result.RunLogPath = logPath
 	}
 
 	if strings.TrimSpace(repoCfg.ReadinessCheck) == "" {
@@ -657,6 +772,225 @@ func (m *Manager) StartRepoForFeature(input StartRepoForFeatureInput) (StartRepo
 	return result, nil
 }
 
+func (m *Manager) StopRepoForFeature(input StopRepoForFeatureInput) (StartRepoForFeatureResult, error) {
+	featureName := strings.TrimSpace(input.FeatureName)
+	repoKey := strings.TrimSpace(input.RepoKey)
+	if featureName == "" {
+		return StartRepoForFeatureResult{}, errors.New("feature name cannot be empty")
+	}
+	if repoKey == "" {
+		return StartRepoForFeatureResult{}, errors.New("repo key cannot be empty")
+	}
+
+	reg, err := m.store.Load()
+	if err != nil {
+		return StartRepoForFeatureResult{}, fmt.Errorf("load registry failed: %w", err)
+	}
+	featureIdx := findFeatureIndex(reg, featureName)
+	if featureIdx < 0 {
+		return StartRepoForFeatureResult{}, fmt.Errorf("feature %q not found", featureName)
+	}
+	repoIdx := findRepoIndex(reg, repoKey)
+	if repoIdx < 0 {
+		return StartRepoForFeatureResult{}, fmt.Errorf("repo key %q not found", repoKey)
+	}
+
+	repoCfg := reg.Repos[repoIdx]
+	feature := reg.Features[featureIdx]
+	worktreePath := ""
+	repoWorktreeIdx := -1
+	for i, repo := range feature.Repos {
+		if repo.RepoKey == repoKey {
+			worktreePath = repo.WorktreePath
+			repoWorktreeIdx = i
+			break
+		}
+	}
+	if worktreePath == "" {
+		return StartRepoForFeatureResult{}, fmt.Errorf("repo %q is not attached to feature %q", repoKey, featureName)
+	}
+
+	result := StartRepoForFeatureResult{
+		FeatureName:  featureName,
+		RepoKey:      repoKey,
+		WorktreePath: worktreePath,
+		RunLogPath:   strings.TrimSpace(feature.Repos[repoWorktreeIdx].RunLogPath),
+		PreStart: RepoScriptStepStatus{
+			ScriptPath: repoCfg.PreStartScript,
+			Status:     "not_configured",
+		},
+		RunScript: RepoScriptStepStatus{
+			ScriptPath: repoCfg.RunScript,
+			Status:     "not_configured",
+		},
+		ReadinessCheck: RepoScriptStepStatus{
+			ScriptPath: repoCfg.ReadinessCheck,
+			Status:     "not_configured",
+		},
+		Running: false,
+	}
+
+	if strings.TrimSpace(repoCfg.RunScript) == "" {
+		result.RunScript.Message = "no run script configured for repo"
+		result.ReadinessCheck.Message = "repo is not running"
+		return result, nil
+	}
+
+	runPID := feature.Repos[repoWorktreeIdx].RunPID
+	if runPID <= 0 || !isProcessRunning(runPID) {
+		feature.Repos[repoWorktreeIdx].RunPID = 0
+		reg.Features[featureIdx] = feature
+		if err := m.store.Save(reg); err != nil {
+			result.RunScript.Status = "failed"
+			result.RunScript.Message = fmt.Sprintf("repo is not running, but failed to persist state: %v", err)
+			return result, nil
+		}
+		result.RunScript.Status = "not_running"
+		result.RunScript.Message = "run script is not currently running"
+		result.ReadinessCheck.Message = "repo is not running"
+		return result, nil
+	}
+
+	stopMessage, stopErr := stopProcessGracefully(runPID, repoStopGracePeriod, repoStopForceWait)
+	if stopErr != nil {
+		result.RunScript.Status = "failed"
+		result.RunScript.Message = stopErr.Error()
+		return result, nil
+	}
+
+	feature.Repos[repoWorktreeIdx].RunPID = 0
+	reg.Features[featureIdx] = feature
+	if err := m.store.Save(reg); err != nil {
+		result.RunScript.Status = "failed"
+		result.RunScript.Message = fmt.Sprintf("process stopped, but failed to persist state: %v", err)
+		return result, nil
+	}
+
+	result.RunScript.Status = "stopped"
+	result.RunScript.Message = stopMessage
+	result.ReadinessCheck.Message = "repo is not running"
+	return result, nil
+}
+
+func (m *Manager) RepoRunLogs(input RepoRunLogsInput) (RepoRunLogsResult, error) {
+	featureName := strings.TrimSpace(input.FeatureName)
+	repoKey := strings.TrimSpace(input.RepoKey)
+	if featureName == "" {
+		return RepoRunLogsResult{}, errors.New("feature name cannot be empty")
+	}
+	if repoKey == "" {
+		return RepoRunLogsResult{}, errors.New("repo key cannot be empty")
+	}
+
+	lines := input.Lines
+	if lines <= 0 {
+		lines = defaultRepoLogLines
+	}
+	if lines > maxRepoLogLines {
+		lines = maxRepoLogLines
+	}
+
+	reg, err := m.store.Load()
+	if err != nil {
+		return RepoRunLogsResult{}, fmt.Errorf("load registry failed: %w", err)
+	}
+	featureIdx := findFeatureIndex(reg, featureName)
+	if featureIdx < 0 {
+		return RepoRunLogsResult{}, fmt.Errorf("feature %q not found", featureName)
+	}
+
+	feature := reg.Features[featureIdx]
+	repoWorktreeIdx := -1
+	for i, repo := range feature.Repos {
+		if repo.RepoKey == repoKey {
+			repoWorktreeIdx = i
+			break
+		}
+	}
+	if repoWorktreeIdx < 0 {
+		return RepoRunLogsResult{}, fmt.Errorf("repo %q is not attached to feature %q", repoKey, featureName)
+	}
+
+	preferredPath := strings.TrimSpace(feature.Repos[repoWorktreeIdx].RunLogPath)
+	logPath, err := resolveRepoRunLogPath(featureName, repoKey, preferredPath)
+	if err != nil {
+		return RepoRunLogsResult{}, err
+	}
+
+	contentBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		return RepoRunLogsResult{}, fmt.Errorf("read log file %q failed: %w", logPath, err)
+	}
+	content, truncated := tailLogContent(string(contentBytes), lines, maxRepoLogChars)
+
+	info, err := os.Stat(logPath)
+	if err != nil {
+		return RepoRunLogsResult{}, fmt.Errorf("inspect log file %q failed: %w", logPath, err)
+	}
+
+	return RepoRunLogsResult{
+		FeatureName: featureName,
+		RepoKey:     repoKey,
+		LogPath:     logPath,
+		Content:     content,
+		Lines:       lines,
+		UpdatedAt:   info.ModTime().UTC(),
+		Truncated:   truncated,
+	}, nil
+}
+
+func (m *Manager) SavePastedImage(featureName string, fileName string, mimeType string, dataBase64 string) (string, error) {
+	name := strings.TrimSpace(featureName)
+	if name == "" {
+		return "", errors.New("feature name cannot be empty")
+	}
+	payload := strings.TrimSpace(dataBase64)
+	if payload == "" {
+		return "", errors.New("image payload cannot be empty")
+	}
+	if comma := strings.Index(payload, ","); comma >= 0 && strings.Contains(payload[:comma], ";base64") {
+		payload = payload[comma+1:]
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(payload)
+		if err != nil {
+			return "", fmt.Errorf("decode image payload failed: %w", err)
+		}
+	}
+	if len(raw) == 0 {
+		return "", errors.New("decoded image payload is empty")
+	}
+	if len(raw) > maxPastedImageBytes {
+		return "", fmt.Errorf("image payload exceeds %d bytes", maxPastedImageBytes)
+	}
+
+	reg, err := m.store.Load()
+	if err != nil {
+		return "", fmt.Errorf("load registry failed: %w", err)
+	}
+	featureIdx := findFeatureIndex(reg, name)
+	if featureIdx < 0 {
+		return "", fmt.Errorf("feature %q not found", name)
+	}
+
+	rootPath := strings.TrimSpace(reg.Features[featureIdx].RootTmpPath)
+	if rootPath == "" {
+		return "", fmt.Errorf("feature %q has empty root tmp path", name)
+	}
+	if err := os.MkdirAll(rootPath, 0o755); err != nil {
+		return "", fmt.Errorf("ensure feature root path %q failed: %w", rootPath, err)
+	}
+
+	ext := inferImageExtension(fileName, mimeType)
+	targetPath := filepath.Join(rootPath, fmt.Sprintf("pasted-%d%s", time.Now().UnixNano(), ext))
+	if err := os.WriteFile(targetPath, raw, 0o644); err != nil {
+		return "", fmt.Errorf("write pasted image failed: %w", err)
+	}
+	return targetPath, nil
+}
+
 func (m *Manager) DeleteFeature(featureName string, force bool) error {
 	reg, err := m.store.Load()
 	if err != nil {
@@ -677,6 +1011,13 @@ func (m *Manager) DeleteFeature(featureName string, force bool) error {
 	}
 
 	for _, repo := range feature.Repos {
+		if repo.RunPID > 0 {
+			if _, err := stopProcessGracefully(repo.RunPID, repoStopGracePeriod, repoStopForceWait); err != nil {
+				failures = append(failures, fmt.Sprintf("%s: stop run process (pid %d) failed: %v", repo.RepoKey, repo.RunPID, err))
+				continue
+			}
+		}
+
 		_, statErr := os.Stat(repo.WorktreePath)
 		if errors.Is(statErr, os.ErrNotExist) {
 			continue
@@ -733,6 +1074,19 @@ func (m *Manager) AttachFeatureSession(featureName string) error {
 		return err
 	}
 	return tmuxops.AttachOrSwitch(info.TmuxSession)
+}
+
+func NormalizeSessionProvider(provider string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(provider))
+	if normalized == "" {
+		return DefaultSessionProvider, nil
+	}
+	switch normalized {
+	case SessionProviderClaude, SessionProviderCodex:
+		return normalized, nil
+	default:
+		return "", fmt.Errorf("unsupported session provider %q (expected %q or %q)", provider, SessionProviderClaude, SessionProviderCodex)
+	}
 }
 
 func ValidateFeatureName(featureName string) error {
@@ -877,33 +1231,241 @@ func runScriptOnce(scriptPath string, worktreePath string, timeout time.Duration
 	return output, nil
 }
 
-func startScriptDetached(scriptPath string, worktreePath string, featureName string, repoKey string) (string, error) {
+func startScriptDetached(scriptPath string, worktreePath string, featureName string, repoKey string) (string, int, error) {
 	resolvedPath := resolveScriptPath(scriptPath, worktreePath)
 	if _, err := os.Stat(resolvedPath); err != nil {
-		return "", fmt.Errorf("run script path %q is not accessible: %w", resolvedPath, err)
+		return "", 0, fmt.Errorf("run script path %q is not accessible: %w", resolvedPath, err)
 	}
 
 	logDir := filepath.Join(os.TempDir(), "worktree-cli", "repo-runtime-logs", WorkspaceKeyFromFeature(featureName))
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return "", fmt.Errorf("create log directory failed: %w", err)
+		return "", 0, fmt.Errorf("create log directory failed: %w", err)
 	}
 	logPath := filepath.Join(logDir, fmt.Sprintf("%s-%d.log", repoKey, time.Now().Unix()))
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		return "", fmt.Errorf("open log file failed: %w", err)
+		return "", 0, fmt.Errorf("open log file failed: %w", err)
 	}
 
 	cmd := exec.Command("bash", resolvedPath)
 	cmd.Dir = worktreePath
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
-		return "", fmt.Errorf("start run script failed: %w", err)
+		return "", 0, fmt.Errorf("start run script failed: %w", err)
 	}
+	runPID := cmd.Process.Pid
 	_ = cmd.Process.Release()
 	_ = logFile.Close()
-	return logPath, nil
+	return logPath, runPID, nil
+}
+
+func stopProcessGracefully(pid int, gracePeriod time.Duration, forceWait time.Duration) (string, error) {
+	if pid <= 0 {
+		return "run script is not currently running", nil
+	}
+	if !isProcessRunning(pid) {
+		return fmt.Sprintf("run script process %d was already stopped", pid), nil
+	}
+
+	if err := signalProcessGroup(pid, syscall.SIGTERM); err != nil && !isProcessGoneErr(err) {
+		return "", fmt.Errorf("send SIGTERM to run process %d failed: %w", pid, err)
+	}
+	if waitForProcessExit(pid, gracePeriod) {
+		return fmt.Sprintf("run script stopped gracefully (pid %d)", pid), nil
+	}
+
+	if err := signalProcessGroup(pid, syscall.SIGKILL); err != nil && !isProcessGoneErr(err) {
+		return "", fmt.Errorf("send SIGKILL to run process %d failed: %w", pid, err)
+	}
+	if waitForProcessExit(pid, forceWait) {
+		return fmt.Sprintf("run script force-stopped after timeout (pid %d)", pid), nil
+	}
+	return "", fmt.Errorf("run script process %d did not stop after SIGKILL", pid)
+}
+
+func signalProcessGroup(pid int, sig syscall.Signal) error {
+	if pid <= 0 {
+		return nil
+	}
+	if err := syscall.Kill(-pid, sig); err == nil {
+		return nil
+	} else if err != syscall.ESRCH {
+		// Fall back to direct PID signaling for cases where process group signaling
+		// is unavailable (for example, processes started before PGID tracking).
+		proc, findErr := os.FindProcess(pid)
+		if findErr != nil {
+			return findErr
+		}
+		return proc.Signal(sig)
+	}
+
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return proc.Signal(sig)
+}
+
+func waitForProcessExit(pid int, timeout time.Duration) bool {
+	if pid <= 0 {
+		return true
+	}
+	if timeout <= 0 {
+		return !isProcessRunning(pid)
+	}
+
+	deadline := time.Now().Add(timeout)
+	for {
+		if !isProcessRunning(pid) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+}
+
+func isProcessRunning(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+
+	if runtime.GOOS == "linux" {
+		statPath := fmt.Sprintf("/proc/%d/stat", pid)
+		data, err := os.ReadFile(statPath)
+		if err == nil {
+			parts := strings.Fields(string(data))
+			if len(parts) >= 3 {
+				state := parts[2]
+				if state == "Z" || state == "X" {
+					return false
+				}
+			}
+			return true
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	err = proc.Signal(syscall.Signal(0))
+	if err == nil {
+		return true
+	}
+	return !isProcessGoneErr(err)
+}
+
+func isProcessGoneErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ESRCH) || errors.Is(err, os.ErrProcessDone) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "process already finished")
+}
+
+func resolveRepoRunLogPath(featureName string, repoKey string, preferredPath string) (string, error) {
+	if preferredPath != "" {
+		if _, err := os.Stat(preferredPath); err == nil {
+			return filepath.Clean(preferredPath), nil
+		}
+	}
+
+	logDir := filepath.Join(os.TempDir(), "worktree-cli", "repo-runtime-logs", WorkspaceKeyFromFeature(featureName))
+	matches, err := filepath.Glob(filepath.Join(logDir, fmt.Sprintf("%s-*.log", repoKey)))
+	if err != nil {
+		return "", fmt.Errorf("resolve log files failed: %w", err)
+	}
+	if len(matches) == 0 {
+		return "", fmt.Errorf("no run logs found for repo %q in feature %q", repoKey, featureName)
+	}
+
+	latestPath := ""
+	var latestMod time.Time
+	for _, candidate := range matches {
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if latestPath == "" || info.ModTime().After(latestMod) {
+			latestPath = candidate
+			latestMod = info.ModTime()
+		}
+	}
+	if latestPath == "" {
+		return "", fmt.Errorf("no readable run logs found for repo %q in feature %q", repoKey, featureName)
+	}
+	return filepath.Clean(latestPath), nil
+}
+
+func tailLogContent(content string, lines int, charLimit int) (string, bool) {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	normalized = strings.TrimRight(normalized, "\n")
+	if normalized == "" {
+		return "", false
+	}
+
+	parts := strings.Split(normalized, "\n")
+	truncated := false
+	if lines > 0 && len(parts) > lines {
+		parts = parts[len(parts)-lines:]
+		truncated = true
+	}
+	out := strings.Join(parts, "\n")
+
+	if charLimit > 0 && len(out) > charLimit {
+		out = out[len(out)-charLimit:]
+		if cut := strings.Index(out, "\n"); cut >= 0 {
+			out = out[cut+1:]
+		}
+		truncated = true
+	}
+	return out, truncated
+}
+
+func inferImageExtension(fileName string, mimeType string) string {
+	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(fileName)))
+	if isSupportedImageExt(ext) {
+		return ext
+	}
+
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "image/bmp":
+		return ".bmp"
+	case "image/heic":
+		return ".heic"
+	case "image/heif":
+		return ".heif"
+	default:
+		return ".png"
+	}
+}
+
+func isSupportedImageExt(ext string) bool {
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif":
+		return true
+	default:
+		return false
+	}
 }
 
 func resolveScriptPath(scriptPath string, worktreePath string) string {

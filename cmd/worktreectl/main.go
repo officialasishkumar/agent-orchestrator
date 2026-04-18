@@ -142,10 +142,15 @@ func createFeature(opts runOptions) error {
 	if err != nil {
 		return err
 	}
+	sessionProvider, err := promptSessionProvider(reader)
+	if err != nil {
+		return err
+	}
 
 	record, err := mgr.CreateFeature(service.CreateFeatureInput{
-		FeatureName: featureName,
-		RepoKeys:    selectedRepoKeys,
+		FeatureName:     featureName,
+		RepoKeys:        selectedRepoKeys,
+		SessionProvider: sessionProvider,
 	})
 	if err != nil {
 		return err
@@ -219,8 +224,15 @@ func showFeaturePath(opts runOptions, args []string) error {
 	if feature.TmuxSessionName != "" {
 		fmt.Println(colorize("🧩 Tmux session:", colorBlue), feature.TmuxSessionName)
 	}
-	if feature.ClaudeLaunchCmd != "" {
-		fmt.Println(colorize("🤖 Claude command:", colorBlue), feature.ClaudeLaunchCmd)
+	if feature.SessionProvider != "" {
+		fmt.Println(colorize("🤖 Session provider:", colorBlue), feature.SessionProvider)
+	}
+	launchCmd := strings.TrimSpace(feature.SessionLaunchCmd)
+	if launchCmd == "" {
+		launchCmd = strings.TrimSpace(feature.ClaudeLaunchCmd)
+	}
+	if launchCmd != "" {
+		fmt.Println(colorize("💻 Session command:", colorBlue), launchCmd)
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
 	fmt.Fprintln(w, colorize("REPO\tWORKTREE_PATH\tBRANCH", colorCyan))
@@ -366,6 +378,35 @@ func promptFeatureName(reader *bufio.Reader) (string, error) {
 	}
 }
 
+func promptSessionProvider(reader *bufio.Reader) (string, error) {
+	for {
+		fmt.Println(colorize("🤖 Session provider options:", colorCyan))
+		fmt.Println("  1) claude")
+		fmt.Println("  2) codex")
+		fmt.Print(colorize("👉 Select provider [claude]: ", colorBlue))
+
+		line, err := readLine(reader)
+		if err != nil {
+			return "", err
+		}
+		input := strings.ToLower(strings.TrimSpace(line))
+		switch input {
+		case "", "1", service.SessionProviderClaude:
+			return service.SessionProviderClaude, nil
+		case "2", service.SessionProviderCodex:
+			return service.SessionProviderCodex, nil
+		default:
+			fmt.Printf(
+				"%s Invalid provider %q. Choose %q or %q.\n",
+				colorize("⚠️", colorYellow),
+				input,
+				service.SessionProviderClaude,
+				service.SessionProviderCodex,
+			)
+		}
+	}
+}
+
 func readLine(reader *bufio.Reader) (string, error) {
 	line, err := reader.ReadString('\n')
 	if err != nil {
@@ -382,6 +423,16 @@ func printCreatedSummary(feature model.FeatureRecord, registryPath string) {
 	fmt.Println(colorize("📂 Root tmp path:", colorBlue), feature.RootTmpPath)
 	if feature.TmuxSessionName != "" {
 		fmt.Println(colorize("🧩 Tmux session:", colorBlue), feature.TmuxSessionName)
+	}
+	if feature.SessionProvider != "" {
+		fmt.Println(colorize("🤖 Session provider:", colorBlue), feature.SessionProvider)
+	}
+	launchCmd := strings.TrimSpace(feature.SessionLaunchCmd)
+	if launchCmd == "" {
+		launchCmd = strings.TrimSpace(feature.ClaudeLaunchCmd)
+	}
+	if launchCmd != "" {
+		fmt.Println(colorize("💻 Session command:", colorBlue), launchCmd)
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
 	fmt.Fprintln(w, colorize("REPO\tWORKTREE_PATH\tBRANCH", colorCyan))

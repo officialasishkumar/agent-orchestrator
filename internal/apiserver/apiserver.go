@@ -4,6 +4,7 @@ import (
 	"agent-orchestrator/internal/service"
 	"agent-orchestrator/internal/tmuxops"
 	"bufio"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
 	"github.com/gorilla/websocket"
@@ -31,6 +32,13 @@ type errorResponse struct {
 	Error string `json:"error"`
 }
 
+type pasteImageRequest struct {
+	FeatureName string `json:"feature_name"`
+	FileName    string `json:"file_name,omitempty"`
+	MimeType    string `json:"mime_type,omitempty"`
+	DataBase64  string `json:"data_base64"`
+}
+
 var (
 	ansiCSIPattern    = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 	ansiOSCPattern    = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
@@ -54,6 +62,10 @@ func NewHandler(manager *service.Manager, logger *zap.Logger) http.Handler {
 	mux.HandleFunc("/api/feature", h.handleFeature)
 	mux.HandleFunc("/api/feature/repo", h.handleFeatureRepo)
 	mux.HandleFunc("/api/feature/repo/start", h.handleStartFeatureRepo)
+	mux.HandleFunc("/api/feature/repo/stop", h.handleStopFeatureRepo)
+	mux.HandleFunc("/api/feature/repo/logs", h.handleFeatureRepoLogs)
+	mux.HandleFunc("/api/feature/paste-image", h.handleFeaturePasteImage)
+	mux.HandleFunc("/api/ws/feature/repo/logs", h.handleFeatureRepoLogsWS)
 	mux.HandleFunc("/api/feature/inspect", h.handleInspect)
 	mux.HandleFunc("/api/ws/feature", h.handleFeatureWS)
 
@@ -223,6 +235,198 @@ func (h *Handler) handleStartFeatureRepo(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (h *Handler) handleStopFeatureRepo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req service.StopRepoForFeatureInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	result, err := h.manager.StopRepoForFeature(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"result":        result,
+		"registry_path": h.manager.RegistryPath(),
+	})
+}
+
+func (h *Handler) handleFeatureRepoLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	featureName := strings.TrimSpace(r.URL.Query().Get("name"))
+	repoKey := strings.TrimSpace(r.URL.Query().Get("key"))
+	if featureName == "" {
+		writeError(w, http.StatusBadRequest, "missing query param: name")
+		return
+	}
+	if repoKey == "" {
+		writeError(w, http.StatusBadRequest, "missing query param: key")
+		return
+	}
+
+	lines := 0
+	linesRaw := strings.TrimSpace(r.URL.Query().Get("lines"))
+	if linesRaw != "" {
+		value, err := strconv.Atoi(linesRaw)
+		if err != nil || value <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid query param: lines")
+			return
+		}
+		lines = value
+	}
+
+	result, err := h.manager.RepoRunLogs(service.RepoRunLogsInput{
+		FeatureName: featureName,
+		RepoKey:     repoKey,
+		Lines:       lines,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"result":        result,
+		"registry_path": h.manager.RegistryPath(),
+	})
+}
+
+func (h *Handler) handleFeatureRepoLogsWS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	featureName := strings.TrimSpace(r.URL.Query().Get("name"))
+	repoKey := strings.TrimSpace(r.URL.Query().Get("key"))
+	if featureName == "" {
+		writeError(w, http.StatusBadRequest, "missing query param: name")
+		return
+	}
+	if repoKey == "" {
+		writeError(w, http.StatusBadRequest, "missing query param: key")
+		return
+	}
+
+	lines := 300
+	linesRaw := strings.TrimSpace(r.URL.Query().Get("lines"))
+	if linesRaw != "" {
+		value, err := strconv.Atoi(linesRaw)
+		if err != nil || value <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid query param: lines")
+			return
+		}
+		lines = value
+	}
+
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool { return true },
+	}
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+
+	_ = conn.WriteJSON(map[string]string{
+		"type":    "status",
+		"content": fmt.Sprintf("streaming logs for %s/%s", featureName, repoKey),
+	})
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	lastSignature := ""
+	lastError := ""
+
+	for {
+		result, logErr := h.manager.RepoRunLogs(service.RepoRunLogsInput{
+			FeatureName: featureName,
+			RepoKey:     repoKey,
+			Lines:       lines,
+		})
+		if logErr != nil {
+			msg := logErr.Error()
+			if msg != lastError {
+				if err := conn.WriteJSON(map[string]string{
+					"type":    "error",
+					"content": msg,
+				}); err != nil {
+					return
+				}
+				lastError = msg
+			}
+		} else {
+			lastError = ""
+			signature := repoLogSnapshotSignature(result)
+			if signature != lastSignature {
+				if err := conn.WriteJSON(map[string]interface{}{
+					"type":   "logs",
+					"result": result,
+				}); err != nil {
+					return
+				}
+				lastSignature = signature
+			}
+		}
+
+		if err := conn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(2*time.Second)); err != nil {
+			return
+		}
+		<-ticker.C
+	}
+}
+
+func repoLogSnapshotSignature(result service.RepoRunLogsResult) string {
+	sum := sha1.Sum([]byte(result.Content))
+	return fmt.Sprintf(
+		"%s|%s|%d|%t|%x",
+		result.LogPath,
+		result.UpdatedAt.Format(time.RFC3339Nano),
+		result.Lines,
+		result.Truncated,
+		sum[:],
+	)
+}
+
+func (h *Handler) handleFeaturePasteImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req pasteImageRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	imagePath, err := h.manager.SavePastedImage(req.FeatureName, req.FileName, req.MimeType, req.DataBase64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	addCmd := fmt.Sprintf("/add %s", imagePath)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"image_path":    imagePath,
+		"add_command":   addCmd,
+		"registry_path": h.manager.RegistryPath(),
+		"feature_name":  strings.TrimSpace(req.FeatureName),
+	})
+}
+
 func (h *Handler) handleInspect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -321,14 +525,40 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		launchCmd := strings.TrimSpace(feature.ClaudeLaunchCmd)
+		launchProviderRaw := strings.TrimSpace(feature.SessionProvider)
+		launchCmd := strings.TrimSpace(feature.SessionLaunchCmd)
 		if launchCmd == "" {
-			launchCmd = h.manager.ClaudeCommand()
+			launchCmd = strings.TrimSpace(feature.ClaudeLaunchCmd)
+		}
+		launchProvider, err := service.NormalizeSessionProvider(launchProviderRaw)
+		if err != nil {
+			h.logger.Warn("ws session recovery failed: invalid session provider",
+				zap.String("feature", featureName),
+				zap.String("session", info.TmuxSession),
+				zap.String("session_provider", launchProviderRaw),
+				zap.Error(err),
+			)
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if launchCmd == "" {
+			launchCmd, err = h.manager.LaunchCommandForProvider(launchProvider)
+			if err != nil {
+				h.logger.Warn("ws session recovery failed: provider command resolution",
+					zap.String("feature", featureName),
+					zap.String("session", info.TmuxSession),
+					zap.String("session_provider", launchProvider),
+					zap.Error(err),
+				)
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 		}
 		if err := tmuxops.ValidateShellCommand(launchCmd); err != nil {
 			h.logger.Warn("ws session recovery failed: invalid launch command",
 				zap.String("feature", featureName),
 				zap.String("session", info.TmuxSession),
+				zap.String("session_provider", launchProvider),
 				zap.String("launch_cmd", launchCmd),
 				zap.Error(err),
 			)
@@ -340,6 +570,7 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 				zap.String("feature", featureName),
 				zap.String("session", info.TmuxSession),
 				zap.String("root_tmp_path", feature.RootTmpPath),
+				zap.String("session_provider", launchProvider),
 				zap.String("launch_cmd", launchCmd),
 				zap.Error(err),
 			)
@@ -402,11 +633,6 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 		for {
 			var incoming wsMessage
 			if err := conn.ReadJSON(&incoming); err != nil {
-				h.logger.Debug("ws read loop ended",
-					zap.String("feature", featureName),
-					zap.String("session", info.TmuxSession),
-					zap.Error(err),
-				)
 				return
 			}
 			switch incoming.Type {
@@ -431,11 +657,6 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 				if key == "" {
 					continue
 				}
-				h.logger.Debug("ws key received",
-					zap.String("feature", featureName),
-					zap.String("session", info.TmuxSession),
-					zap.String("key", truncateForLog(key, 24)),
-				)
 				if err := tmuxops.SendKeys(info.TmuxSession, key); err != nil {
 					h.logger.Error("ws key send failed",
 						zap.String("feature", featureName),
@@ -446,15 +667,28 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 					commandErr <- err
 					return
 				}
+			case "paste":
+				if incoming.Content == "" {
+					continue
+				}
+				h.logger.Info("ws paste received",
+					zap.String("feature", featureName),
+					zap.String("session", info.TmuxSession),
+					zap.Int("content_len", len(incoming.Content)),
+				)
+				if err := tmuxops.PasteText(info.TmuxSession, incoming.Content); err != nil {
+					h.logger.Error("ws paste send failed",
+						zap.String("feature", featureName),
+						zap.String("session", info.TmuxSession),
+						zap.Error(err),
+					)
+					commandErr <- err
+					return
+				}
 			case "history":
 				requested := strings.TrimSpace(incoming.Content)
 				lines, parseErr := strconv.Atoi(requested)
 				if parseErr != nil {
-					h.logger.Debug("ws history request ignored: invalid number",
-						zap.String("feature", featureName),
-						zap.String("session", info.TmuxSession),
-						zap.String("content", truncateForLog(incoming.Content, 48)),
-					)
 					continue
 				}
 				if lines < 200 {
@@ -473,11 +707,7 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 					zap.Int("lines", lines),
 				)
 			default:
-				h.logger.Debug("ws unknown message type",
-					zap.String("feature", featureName),
-					zap.String("session", info.TmuxSession),
-					zap.String("type", incoming.Type),
-				)
+				continue
 			}
 		}
 	}()
@@ -498,10 +728,6 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 			_ = conn.WriteJSON(wsMessage{Type: "error", Content: err.Error()})
 			return
 		case <-readDone:
-			h.logger.Debug("ws read channel closed",
-				zap.String("feature", featureName),
-				zap.String("session", info.TmuxSession),
-			)
 			return
 		case lines := <-historyLinesReq:
 			captureLines = lines
@@ -542,11 +768,6 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 				)
 				return
 			}
-			h.logger.Debug("ws terminal snapshot pushed",
-				zap.String("feature", featureName),
-				zap.String("session", info.TmuxSession),
-				zap.Int("bytes", len(snapshot)),
-			)
 		}
 	}
 }

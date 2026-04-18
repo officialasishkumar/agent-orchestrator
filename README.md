@@ -9,7 +9,7 @@ It helps you:
 - Register repos once, then select one or more for a feature.
 - Create the same feature branch across selected repos.
 - Create worktrees under `/tmp`.
-- Create a tmux session per feature and launch Claude in that workspace.
+- Create a tmux session per feature and launch Claude or Codex in that workspace.
 - Track feature-to-worktree mappings in a JSON registry.
 - List, inspect, resolve paths, and delete feature workspaces.
 
@@ -32,7 +32,7 @@ Both CLI and API call this same layer (no duplicated feature lifecycle logic).
    - Worktree: `/tmp/dev-workspaces/<workspace-key>/<repo-key>` where `<workspace-key>` is URL-safe.
    - Tmux session:
      - Session name is generated from feature name.
-     - Claude is launched in the root workspace path.
+     - Selected provider (`claude` or `codex`) is launched in the root workspace path.
 5. Tool saves metadata in registry:
    - Default: `~/.config/worktree-cli/features.json`
 6. Use `feature inspect <feature-name>` to enter the running tmux session.
@@ -44,7 +44,7 @@ Both CLI and API call this same layer (no duplicated feature lifecycle logic).
 - Go installed (`go1.25+` recommended).
 - Git installed and accessible in shell.
 - tmux installed and accessible in shell.
-- Claude CLI installed (`claude` command by default).
+- Claude CLI installed (`claude` command by default), or Codex CLI installed (`codex` command by default).
 
 ## Commands
 
@@ -69,6 +69,10 @@ Available repositories:
   3) repo-c -> /home/ayush/code/repo-c
 Select repos by number (comma-separated) or 'all': 1,2,3
 Feature name (e.g. checkout-retry or feat/checkout-retry): feat/checkout-retry
+Session provider options:
+  1) claude
+  2) codex
+Select provider [claude]: 2
 ```
 
 Feature name rules:
@@ -129,16 +133,21 @@ worktreectl server --addr :52291
 - `GET /api/feature?name=<feature-name>`
 - `POST /api/feature/repo`
 - `POST /api/feature/repo/start`
+- `POST /api/feature/repo/stop`
+- `GET /api/feature/repo/logs?name=<feature-name>&key=<repo-key>&lines=<tail-lines>`
+- `POST /api/feature/paste-image`
 - `DELETE /api/feature?name=<feature-name>&force=true`
 - `GET /api/feature/inspect?name=<feature-name>`
 - `GET /api/ws/feature?name=<feature-name>` (websocket stream for terminal + command input)
+- `GET /api/ws/feature/repo/logs?name=<feature-name>&key=<repo-key>&lines=<tail-lines>` (websocket stream for repo runtime logs)
 
 Create payload:
 
 ```json
 {
   "feature_name": "feat/save-report-with-pr",
-  "repo_keys": ["api", "web"]
+  "repo_keys": ["api", "web"],
+  "session_provider": "codex"
 }
 ```
 
@@ -179,7 +188,7 @@ Recommended dev flow:
 1. Start API server: `worktreectl server --addr :52291`
 2. Start frontend: `cd web && WORKTREE_BACKEND_BASE=http://127.0.0.1:52291 npm run dev`
 3. Click `Open` on a feature row to navigate to `/terminal/<feature>` and start websocket terminal streaming.
-4. Use the terminal page input box to send commands to that tmux Claude session.
+4. Use the terminal page input box to send commands to that tmux session.
 
 ### Run Both Together
 
@@ -209,10 +218,11 @@ WORKTREE_BACKEND_ADDR=:52301 WORKTREE_FRONTEND_PORT=52369 ./scripts/dev-up.sh
 export WORKTREE_CLI_REGISTRY=/custom/path/features.json
 ```
 
-Override Claude launch command (optional):
+Override launch commands (optional):
 
 ```bash
 export WORKTREE_CLI_CLAUDE_CMD="claude"
+export WORKTREE_CLI_CODEX_CMD="codex"
 ```
 
 ## Build and Install Binary

@@ -160,6 +160,39 @@ func SendKeys(name string, keys ...string) error {
 	return nil
 }
 
+func PasteText(name, text string) error {
+	if err := EnsureTmux(); err != nil {
+		return err
+	}
+	if text == "" {
+		return nil
+	}
+
+	target := paneTarget(name)
+
+	load := exec.Command("tmux", "load-buffer", "-")
+	load.Stdin = strings.NewReader(text)
+	loadOutput, err := load.CombinedOutput()
+	if err != nil {
+		out := strings.TrimSpace(string(loadOutput))
+		if out == "" {
+			return fmt.Errorf("load tmux buffer for session %q failed: %w", name, err)
+		}
+		return fmt.Errorf("load tmux buffer for session %q failed: %w: %s", name, err, out)
+	}
+
+	paste := exec.Command("tmux", "paste-buffer", "-d", "-t", target)
+	pasteOutput, err := paste.CombinedOutput()
+	if err != nil {
+		out := strings.TrimSpace(string(pasteOutput))
+		if out == "" {
+			return fmt.Errorf("paste tmux buffer to session %q failed: %w", name, err)
+		}
+		return fmt.Errorf("paste tmux buffer to session %q failed: %w: %s", name, err, out)
+	}
+	return nil
+}
+
 func KillSession(name string) error {
 	if err := EnsureTmux(); err != nil {
 		return err

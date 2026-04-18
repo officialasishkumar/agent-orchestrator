@@ -2,7 +2,14 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from "react";
+import {
+  ClipboardEvent as ReactClipboardEvent,
+  FormEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useRef,
+  useState
+} from "react";
 
 type InspectInfo = {
   feature_name: string;
@@ -20,6 +27,9 @@ type RepoWorktree = {
 
 type FeatureRecord = {
   feature_name: string;
+  session_provider?: string;
+  session_launch_cmd?: string;
+  claude_launch_cmd?: string;
   repos: RepoWorktree[];
 };
 
@@ -33,15 +43,38 @@ type StartRepoForFeatureResult = {
   feature_name: string;
   repo_key: string;
   worktree_path: string;
+  run_log_path?: string;
   pre_start: RepoScriptStepStatus;
   run_script: RepoScriptStepStatus;
   readiness_check: RepoScriptStepStatus;
   running: boolean;
 };
 
+type RepoRunLogsResult = {
+  feature_name: string;
+  repo_key: string;
+  log_path: string;
+  content: string;
+  lines: number;
+  updated_at: string;
+  truncated: boolean;
+};
+
 type WSMessage = {
   type: string;
   content: string;
+};
+
+type RepoLogsWSMessage = {
+  type: string;
+  content?: string;
+  result?: RepoRunLogsResult;
+};
+
+type PasteImageResult = {
+  image_path: string;
+  add_command: string;
+  feature_name: string;
 };
 
 const apiBase = "/api/worktree";
@@ -57,8 +90,15 @@ export default function TerminalPage() {
   const [inspectInfo, setInspectInfo] = useState<InspectInfo | null>(null);
   const [featureRecord, setFeatureRecord] = useState<FeatureRecord | null>(null);
   const [repoRunResults, setRepoRunResults] = useState<Record<string, StartRepoForFeatureResult>>({});
+  const [repoLogs, setRepoLogs] = useState<Record<string, RepoRunLogsResult>>({});
   const [activeRepoKey, setActiveRepoKey] = useState("");
   const [startingRepoKey, setStartingRepoKey] = useState("");
+  const [stoppingRepoKey, setStoppingRepoKey] = useState("");
+  const [logSidebarOpen, setLogSidebarOpen] = useState(false);
+  const [logStreamStatus, setLogStreamStatus] = useState<"connecting" | "open" | "closed">("closed");
+  const [logStreamStatusText, setLogStreamStatusText] = useState("No repo log stream active");
+  const [repoLogsWSTarget, setRepoLogsWSTarget] = useState("");
+  const [pastingImage, setPastingImage] = useState(false);
   const [terminalOutput, setTerminalOutput] = useState("");
   const [terminalInput, setTerminalInput] = useState("");
   const [status, setStatus] = useState<"connecting" | "open" | "closed">("connecting");
@@ -69,6 +109,7 @@ export default function TerminalPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const repoLogsWSRef = useRef<WebSocket | null>(null);
   const triedTargetsRef = useRef<string[]>([]);
   const terminalRef = useRef<HTMLPreElement | null>(null);
   const loadingHistoryRef = useRef(false);
@@ -85,10 +126,19 @@ export default function TerminalPage() {
     void loadInspect(featureName);
     void loadFeature(featureName);
     setRepoRunResults({});
+    setRepoLogs({});
     setActiveRepoKey("");
     setStartingRepoKey("");
+    setStoppingRepoKey("");
+    setLogSidebarOpen(false);
+    setLogStreamStatus("closed");
+    setLogStreamStatusText("No repo log stream active");
+    setRepoLogsWSTarget("");
     connect(featureName);
-    return () => disconnect();
+    return () => {
+      disconnect();
+      disconnectRepoLogs();
+    };
   }, [featureName]);
 
   useEffect(() => {
@@ -136,6 +186,111 @@ export default function TerminalPage() {
     }
   }
 
+  function sendCommandText(command: string): boolean {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      setStatusText("Websocket is not connected");
+      return false;
+    }
+    wsRef.current.send(
+      JSON.stringify({
+        type: "command",
+        content: command
+      })
+    );
+    return true;
+  }
+
+  function submitBufferedCommand(): boolean {
+    const command = terminalInput;
+    if (command.trim() === "") {
+      return false;
+    }
+    const sent = sendCommandText(command);
+    if (sent) {
+      setTerminalInput("");
+    }
+    return sent;
+  }
+
+  function pasteTextToSession(text: string): boolean {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      setStatusText("Websocket is not connected");
+      return false;
+    }
+    if (text === "") {
+      return false;
+    }
+    wsRef.current.send(
+      JSON.stringify({
+        type: "paste",
+        content: text
+      })
+    );
+    return true;
+  }
+
+  async function handleInputPaste(event: ReactClipboardEvent<HTMLInputElement>) {
+    const items = Array.from(event.clipboardData?.items || []);
+    const imageItem = items.find((item) => item.type.startsWith("image/"));
+    if (!imageItem) {
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      if (text === "") {
+        return;
+      }
+      event.preventDefault();
+      if (pasteTextToSession(text)) {
+        setStatusText("Pasted text to session input");
+      } else {
+        setTerminalInput(text);
+        setStatusText("Websocket disconnected. Text is in input; press Send after reconnect.");
+      }
+      return;
+    }
+
+    event.preventDefault();
+    const imageFile = imageItem.getAsFile();
+    if (!imageFile) {
+      setStatusText("Failed to read pasted image");
+      return;
+    }
+
+    if (!featureName) {
+      setStatusText("Feature name is missing");
+      return;
+    }
+
+    setPastingImage(true);
+    try {
+      const dataBase64 = await blobToBase64(imageFile);
+      const res = await fetch(`${apiBase}/feature/paste-image`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          feature_name: featureName,
+          file_name: imageFile.name || "pasted-image",
+          mime_type: imageFile.type || "image/png",
+          data_base64: dataBase64
+        })
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.error || "Failed to save pasted image");
+      }
+      const result = payload as PasteImageResult;
+      const addCommand = result.add_command || `/add ${result.image_path}`;
+      if (sendCommandText(addCommand)) {
+        setStatusText(`Image added to session: ${result.image_path}`);
+      } else {
+        setTerminalInput(addCommand);
+        setStatusText(`Image saved at ${result.image_path}. Press Send when websocket reconnects.`);
+      }
+    } catch (err) {
+      setStatusText(errorMessage(err));
+    } finally {
+      setPastingImage(false);
+    }
+  }
+
   async function runRepo(repoKey: string) {
     if (!featureName) {
       return;
@@ -157,6 +312,9 @@ export default function TerminalPage() {
       }
       const result = payload.result as StartRepoForFeatureResult;
       setRepoRunResults((prev) => ({ ...prev, [repoKey]: result }));
+      if (logSidebarOpen && activeRepoKey === repoKey) {
+        connectRepoLogsStream(repoKey);
+      }
       setStatusText(
         result.running
           ? `${repoKey} marked running`
@@ -168,6 +326,161 @@ export default function TerminalPage() {
       setStartingRepoKey("");
     }
   }
+
+  async function stopRepo(repoKey: string) {
+    if (!featureName) {
+      return;
+    }
+    setStoppingRepoKey(repoKey);
+    setActiveRepoKey(repoKey);
+    try {
+      const res = await fetch(`${apiBase}/feature/repo/stop`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          feature_name: featureName,
+          repo_key: repoKey
+        })
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.error || "Failed to stop repo scripts");
+      }
+      const result = payload.result as StartRepoForFeatureResult;
+      setRepoRunResults((prev) => ({ ...prev, [repoKey]: result }));
+      setStatusText(
+        result.run_script?.status === "stopped" || result.run_script?.status === "not_running"
+          ? `${repoKey} stopped`
+          : `${repoKey} stop request completed`
+      );
+    } catch (err) {
+      setStatusText(errorMessage(err));
+    } finally {
+      setStoppingRepoKey("");
+    }
+  }
+
+  function openLogsSidebar(repoKey: string) {
+    setActiveRepoKey(repoKey);
+    setLogSidebarOpen(true);
+    connectRepoLogsStream(repoKey);
+  }
+
+  function closeLogsSidebar() {
+    setLogSidebarOpen(false);
+    setRepoLogsWSTarget("");
+    setLogStreamStatus("closed");
+    setLogStreamStatusText("No repo log stream active");
+    disconnectRepoLogs();
+  }
+
+  function connectRepoLogsStream(repoKey: string) {
+    disconnectRepoLogs();
+    if (!featureName || !repoKey) {
+      return;
+    }
+
+    setLogStreamStatus("connecting");
+    setLogStreamStatusText(`Connecting log stream for ${repoKey}...`);
+
+    const targets = resolveWSCandidates();
+    const tried: string[] = [];
+
+    const attempt = () => {
+      const base = targets.find((target) => !tried.includes(target));
+      if (!base) {
+        setLogStreamStatus("closed");
+        setLogStreamStatusText(`Unable to connect log stream. Tried: ${tried.join(", ")}`);
+        return;
+      }
+
+      tried.push(base);
+      const target = `${base}/api/ws/feature/repo/logs?name=${encodeURIComponent(featureName)}&key=${encodeURIComponent(repoKey)}&lines=300`;
+      setRepoLogsWSTarget(target);
+
+      const ws = new WebSocket(target);
+      repoLogsWSRef.current = ws;
+      let opened = false;
+
+      ws.onopen = () => {
+        opened = true;
+        setLogStreamStatus("open");
+        setLogStreamStatusText(`Streaming logs for ${repoKey}`);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data) as RepoLogsWSMessage;
+          if (msg.type === "logs" && msg.result) {
+            setRepoLogs((prev) => ({ ...prev, [repoKey]: msg.result as RepoRunLogsResult }));
+            return;
+          }
+          if (msg.type === "error") {
+            setLogStreamStatusText(msg.content || "Log stream error");
+            return;
+          }
+          if (msg.type === "status") {
+            setLogStreamStatusText(msg.content || "Log stream status");
+          }
+        } catch {
+          setLogStreamStatusText("Invalid log stream message");
+        }
+      };
+
+      ws.onerror = () => {
+        setLogStreamStatusText(`Log stream websocket error via ${base}`);
+      };
+
+      ws.onclose = () => {
+        if (repoLogsWSRef.current === ws) {
+          repoLogsWSRef.current = null;
+        }
+        if (!opened) {
+          attempt();
+          return;
+        }
+        setLogStreamStatus("closed");
+        setLogStreamStatusText(`Log stream disconnected for ${repoKey}`);
+      };
+    };
+
+    attempt();
+  }
+
+  function disconnectRepoLogs() {
+    if (repoLogsWSRef.current) {
+      const ws = repoLogsWSRef.current;
+      repoLogsWSRef.current = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      ws.close();
+    }
+  }
+
+  function reconnectRepoLogs() {
+    if (!activeRepoKey) {
+      return;
+    }
+    if (!logSidebarOpen) {
+      setLogSidebarOpen(true);
+    }
+    connectRepoLogsStream(activeRepoKey);
+  }
+
+  useEffect(() => {
+    if (!logSidebarOpen) {
+      disconnectRepoLogs();
+      setLogStreamStatus("closed");
+      setRepoLogsWSTarget("");
+      if (activeRepoKey) {
+        setLogStreamStatusText(`Log stream closed for ${activeRepoKey}`);
+      } else {
+        setLogStreamStatusText("No repo log stream active");
+      }
+    }
+  }, [logSidebarOpen, activeRepoKey]);
 
   function connect(name: string) {
     disconnect();
@@ -276,18 +589,10 @@ export default function TerminalPage() {
 
   function sendCommand(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      setStatusText("Websocket is not connected");
-      return;
+    const submitted = submitBufferedCommand();
+    if (!submitted && terminalInput.trim() === "") {
+      setStatusText("Input is empty");
     }
-
-    wsRef.current.send(
-      JSON.stringify({
-        type: "command",
-        content: terminalInput
-      })
-    );
-    setTerminalInput("");
   }
 
   function onTerminalScroll() {
@@ -311,12 +616,23 @@ export default function TerminalPage() {
   }
 
   function sendKey(event: ReactKeyboardEvent<HTMLInputElement>) {
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      return;
-    }
     if ("isComposing" in event.nativeEvent && event.nativeEvent.isComposing) {
       return;
     }
+
+    const hasBufferedInput = terminalInput.length > 0;
+    if (hasBufferedInput) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void submitBufferedCommand();
+      }
+      return;
+    }
+
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
     if (isPasteShortcut(event)) {
       // Let the browser paste into the input field.
       return;
@@ -333,6 +649,8 @@ export default function TerminalPage() {
       })
     );
   }
+
+  const providerLabel = formatSessionProvider(featureRecord?.session_provider || "claude");
 
   return (
     <main className="terminalPage">
@@ -359,7 +677,7 @@ export default function TerminalPage() {
       <section className="terminalLayout">
         <article className="card terminalPanel">
           <div className="cardHead">
-            <h2>Claude tmux terminal</h2>
+            <h2>{providerLabel} tmux terminal</h2>
             <div className="actions">
               <button
                 className="btn subtle"
@@ -386,13 +704,14 @@ export default function TerminalPage() {
           <form className="terminalForm" onSubmit={sendCommand}>
             <input
               className="input mono"
-              placeholder="Type here (keys are forwarded live) or paste command and click Send"
+              placeholder="Paste text to send instantly; paste image to auto-save and send /add <path>"
               value={terminalInput}
               onChange={(e) => setTerminalInput(e.target.value)}
               onKeyDown={sendKey}
+              onPaste={handleInputPaste}
             />
-            <button className="btn primary" type="submit" disabled={status !== "open"}>
-              Send
+            <button className="btn primary" type="submit" disabled={status !== "open" || pastingImage}>
+              {pastingImage ? "Pasting Image..." : "Send"}
             </button>
           </form>
         </article>
@@ -424,6 +743,7 @@ export default function TerminalPage() {
             <div className="stack">
               {featureRecord.repos.map((repo) => {
                 const runResult = repoRunResults[repo.repo_key];
+                const repoLog = repoLogs[repo.repo_key];
                 return (
                   <div key={repo.repo_key} className="repoRunRow">
                     <div className="stack">
@@ -436,6 +756,9 @@ export default function TerminalPage() {
                       ) : (
                         <small className="muted">Not started yet</small>
                       )}
+                      {repoLog ? (
+                        <small className="muted">log: {repoLog.log_path}</small>
+                      ) : null}
                     </div>
                     <div className="actions">
                       <button
@@ -446,12 +769,27 @@ export default function TerminalPage() {
                         Details
                       </button>
                       <button
+                        className="btn subtle"
+                        type="button"
+                        onClick={() => openLogsSidebar(repo.repo_key)}
+                      >
+                        Open Logs
+                      </button>
+                      <button
                         className="btn primary"
                         type="button"
                         onClick={() => void runRepo(repo.repo_key)}
-                        disabled={startingRepoKey === repo.repo_key}
+                        disabled={startingRepoKey === repo.repo_key || stoppingRepoKey === repo.repo_key}
                       >
                         {startingRepoKey === repo.repo_key ? "Running..." : "Run Repo"}
+                      </button>
+                      <button
+                        className="btn danger"
+                        type="button"
+                        onClick={() => void stopRepo(repo.repo_key)}
+                        disabled={stoppingRepoKey === repo.repo_key || startingRepoKey === repo.repo_key}
+                      >
+                        {stoppingRepoKey === repo.repo_key ? "Stopping..." : "Stop Repo"}
                       </button>
                     </div>
                   </div>
@@ -467,8 +805,49 @@ export default function TerminalPage() {
               {renderStep("Readiness", repoRunResults[activeRepoKey].readiness_check)}
             </div>
           ) : null}
+          <p className="muted">Use `Open Logs` to stream runtime logs in the sidebar.</p>
         </article>
       </section>
+      {logSidebarOpen ? (
+        <>
+          <div className="logSidebarBackdrop" onClick={closeLogsSidebar} />
+          <aside className="logSidebar">
+            <div className="logSidebarHead">
+              <div>
+                <h2>Runtime Logs{activeRepoKey ? `: ${activeRepoKey}` : ""}</h2>
+                <p className="muted">{logStreamStatusText}</p>
+                {repoLogsWSTarget ? <p className="muted">WS: {repoLogsWSTarget}</p> : null}
+              </div>
+              <div className="actions">
+                <span className="pill">{logStreamStatus}</span>
+                <button className="btn subtle" type="button" onClick={reconnectRepoLogs}>
+                  Reconnect
+                </button>
+                <button className="btn danger" type="button" onClick={closeLogsSidebar}>
+                  Close
+                </button>
+              </div>
+            </div>
+            {activeRepoKey && repoLogs[activeRepoKey] ? (
+              <div className="logSidebarBody">
+                <p className="muted">
+                  file: <code>{repoLogs[activeRepoKey].log_path}</code>
+                </p>
+                <p className="muted">
+                  updated: {new Date(repoLogs[activeRepoKey].updated_at).toLocaleString()} | lines:{" "}
+                  {repoLogs[activeRepoKey].lines}
+                  {repoLogs[activeRepoKey].truncated ? " (truncated tail)" : ""}
+                </p>
+                <pre className="terminal repoLogTerminal">
+                  {repoLogs[activeRepoKey].content || "Log file is empty."}
+                </pre>
+              </div>
+            ) : (
+              <p className="muted">Waiting for log stream data...</p>
+            )}
+          </aside>
+        </>
+      ) : null}
     </main>
   );
 }
@@ -519,6 +898,35 @@ function resolveWSCandidates(): string[] {
     set.add(resolveWSBase());
   }
   return Array.from(set);
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("failed to read pasted image"));
+    reader.onload = () => {
+      const output = reader.result;
+      if (typeof output !== "string") {
+        reject(new Error("invalid pasted image payload"));
+        return;
+      }
+      const comma = output.indexOf(",");
+      if (comma < 0) {
+        resolve(output);
+        return;
+      }
+      resolve(output.slice(comma + 1));
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+function formatSessionProvider(provider?: string): string {
+  const normalized = (provider || "session").trim().toLowerCase();
+  if (normalized.length === 0) {
+    return "Session";
+  }
+  return normalized[0].toUpperCase() + normalized.slice(1);
 }
 
 function errorMessage(err: unknown): string {

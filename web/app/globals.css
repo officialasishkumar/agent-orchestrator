@@ -255,6 +255,11 @@ th {
   height: min(62vh, 620px);
 }
 
+.repoLogTerminal {
+  height: min(72vh, 760px);
+  margin-top: 0.45rem;
+}
+
 .terminalForm {
   display: flex;
   gap: 0.6rem;
@@ -365,6 +370,43 @@ code {
   display: grid;
   grid-template-columns: 1fr;
   gap: 1rem;
+}
+
+.logSidebarBackdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 7, 18, 0.58);
+  z-index: 48;
+}
+
+.logSidebar {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: min(760px, 95vw);
+  height: 100vh;
+  padding: 1rem;
+  border-left: 1px solid var(--card-edge);
+  background: linear-gradient(170deg, rgba(20, 31, 56, 0.96), rgba(10, 17, 32, 0.98));
+  box-shadow: var(--shadow);
+  z-index: 49;
+  overflow: auto;
+}
+
+.logSidebarHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  align-items: flex-start;
+  margin-bottom: 0.85rem;
+}
+
+.logSidebarHead h2 {
+  margin-bottom: 0.3rem;
+}
+
+.logSidebarBody {
+  margin-top: 0.7rem;
 }
 
 .terminalPanel {

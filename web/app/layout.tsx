@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "Worktree Control Panel",
-  description: "Manage feature worktrees, tmux sessions, and Claude launch state via API"
+  description: "Manage feature worktrees, tmux sessions, and session launch state via API"
 };
 
 export default function RootLayout({
@@ -17,4 +17,3 @@ export default function RootLayout({
     </html>
   );
 }
-

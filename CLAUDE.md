@@ -12,7 +12,7 @@ This file gives project context for contributors and coding agents.
 Core capabilities:
 - Create feature branches across selected repos.
 - Create `git worktree` entries under `/tmp/dev-workspaces/<workspace-key>`.
-- Create per-feature tmux session and launch Claude there.
+- Create per-feature tmux session and launch Claude or Codex there.
 - Persist feature metadata in JSON registry.
 - Attach/switch to feature session via inspect command.
 - List, lookup path, and delete feature workspaces.
@@ -96,7 +96,7 @@ go build -o ~/.keploy/bin/worktreectl ./cmd/worktreectl
 ## Operational Notes
 
 - On first setup, register repos via UI/API before running `feature create`.
-- Ensure `tmux` and `claude` are installed and available in PATH.
+- Ensure `tmux` and the selected provider CLI (`claude` or `codex`) are installed and available in PATH.
 - API supports CORS for local frontend development.
 - Websocket endpoint `/api/ws/feature?name=<feature>` streams tmux pane output and accepts command messages.
 - If shell does not find binary, add this to your profile:
