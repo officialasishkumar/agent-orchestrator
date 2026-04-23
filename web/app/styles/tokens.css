@@ -1,0 +1,93 @@
+/*
+ * Design tokens — the single source of truth for colors, spacing,
+ * typography, and motion. Components read these via var(--token).
+ * Do NOT redefine palette values in component CSS.
+ */
+
+:root {
+  /* Surface colors (dark theme). */
+  --bg: #06080f;
+  --bg-raised: #0a0d18;
+  --surface-1: #0f1424;
+  --surface-2: #141b30;
+  --surface-3: #1a2340;
+  --surface-contrast: #1e2a4b;
+
+  /* Borders. */
+  --border: rgba(108, 140, 210, 0.14);
+  --border-strong: rgba(108, 140, 210, 0.28);
+  --border-accent: rgba(120, 184, 255, 0.45);
+
+  /* Text. */
+  --text: #eef3ff;
+  --text-muted: #9aa9cc;
+  --text-dim: #6b7a9b;
+
+  /* Accents. */
+  --accent: #7ab8ff;
+  --accent-strong: #4ea0ff;
+  --accent-soft: rgba(122, 184, 255, 0.14);
+  --accent-2: #82f0c1;
+  --accent-3: #b9a0ff;
+  --warn: #ffb86b;
+  --danger: #ff7a8a;
+  --ok: #82f0c1;
+
+  /* Gradients. */
+  --grad-primary: linear-gradient(120deg, #78b8ff 0%, #8a7dff 100%);
+  --grad-accent-soft: linear-gradient(
+    120deg,
+    rgba(120, 184, 255, 0.14) 0%,
+    rgba(138, 125, 255, 0.14) 100%
+  );
+  --grad-panel: linear-gradient(180deg, rgba(255, 255, 255, 0.015), rgba(255, 255, 255, 0)),
+    linear-gradient(170deg, rgba(20, 27, 48, 0.94), rgba(10, 13, 24, 0.96));
+
+  /* Radii. */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 20px;
+  --r-pill: 999px;
+
+  /* Spacing (4px scale). */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-7: 32px;
+  --s-8: 40px;
+  --s-9: 56px;
+  --s-10: 72px;
+
+  /* Type. */
+  --font-sans: "Space Grotesk", "Inter", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "JetBrains Mono", "Fira Code", "Menlo", monospace;
+
+  /* Shadows. */
+  --shadow-sm: 0 6px 18px -10px rgba(0, 0, 0, 0.5);
+  --shadow-md: 0 18px 40px -18px rgba(0, 0, 0, 0.55);
+  --shadow-lg: 0 40px 80px -30px rgba(0, 0, 0, 0.6);
+  --shadow-focus: 0 0 0 3px rgba(122, 184, 255, 0.22);
+
+  /* Motion. */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur-med: 200ms;
+  --dur-slow: 320ms;
+
+  /* Z. */
+  --z-modal: 60;
+  --z-sheet: 55;
+  --z-toast: 70;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-med: 0ms;
+    --dur-slow: 0ms;
+  }
+}

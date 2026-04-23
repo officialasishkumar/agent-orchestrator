@@ -1,0 +1,80 @@
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  padding: 0;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+  transition:
+    transform var(--dur-fast) var(--ease),
+    filter var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.btn:focus-visible {
+  box-shadow: var(--shadow-focus);
+  outline: none;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  filter: none;
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+.s_sm {
+  width: 28px;
+  height: 28px;
+}
+
+.s_md {
+  width: 32px;
+  height: 32px;
+}
+
+.v_subtle {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.v_subtle:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--border-accent);
+}
+
+.v_ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.v_ghost:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.v_danger {
+  background: rgba(255, 122, 138, 0.12);
+  color: var(--danger);
+  border-color: rgba(255, 122, 138, 0.4);
+}
+
+.v_danger:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  background: rgba(255, 122, 138, 0.18);
+}

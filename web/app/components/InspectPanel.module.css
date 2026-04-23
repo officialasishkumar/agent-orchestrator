@@ -1,0 +1,146 @@
+.card {
+  display: grid;
+  gap: var(--s-4);
+  padding: var(--s-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--grad-panel);
+  box-shadow: var(--shadow-md);
+  position: relative;
+}
+
+.title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.kvList {
+  display: grid;
+  grid-template-columns: minmax(96px, auto) minmax(0, 1fr);
+  gap: var(--s-2) var(--s-4);
+  margin: 0;
+  padding: 0;
+}
+
+.kvLabel {
+  margin: 0;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  font-variant-caps: all-small-caps;
+  align-self: center;
+  line-height: 1.2;
+}
+
+.kvValue {
+  margin: 0;
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+  color: var(--text);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.kvMono {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text);
+}
+
+.attachSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.sectionLabel {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  font-variant-caps: all-small-caps;
+  line-height: 1.2;
+}
+
+.attachRow {
+  display: flex;
+  align-items: stretch;
+  gap: var(--s-2);
+  position: relative;
+  flex-wrap: nowrap;
+}
+
+.commandBlock {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: var(--s-3);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overflow-x: auto;
+  white-space: pre;
+  line-height: 1.4;
+}
+
+.copyBtnWrap {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.copiedChip {
+  position: absolute;
+  right: 0;
+  top: calc(-1 * var(--s-6));
+  padding: 2px var(--s-2);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ok);
+  background: rgba(130, 240, 193, 0.12);
+  border: 1px solid rgba(130, 240, 193, 0.45);
+  border-radius: var(--r-pill);
+  pointer-events: none;
+  animation: chipIn var(--dur-med) var(--ease);
+}
+
+@keyframes chipIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copiedChip {
+    animation: none;
+  }
+}
