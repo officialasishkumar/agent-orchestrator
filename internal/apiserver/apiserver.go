@@ -58,6 +58,9 @@ func NewHandler(manager *service.Manager, logger *zap.Logger) http.Handler {
 
 	mux.HandleFunc("/api/health", h.handleHealth)
 	mux.HandleFunc("/api/repos", h.handleRepos)
+	mux.HandleFunc("/api/github/status", h.handleGitHubStatus)
+	mux.HandleFunc("/api/github/repos", h.handleGitHubRepos)
+	mux.HandleFunc("/api/github/import", h.handleGitHubImport)
 	mux.HandleFunc("/api/features", h.handleFeatures)
 	mux.HandleFunc("/api/feature", h.handleFeature)
 	mux.HandleFunc("/api/feature/repo", h.handleFeatureRepo)
@@ -121,6 +124,99 @@ func (h *Handler) handleRepos(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+func (h *Handler) handleGitHubStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	status, err := h.manager.GitHubStatus(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"status": status})
+}
+
+func (h *Handler) handleGitHubRepos(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	input := service.ListGitHubReposInput{
+		Scope: strings.TrimSpace(r.URL.Query().Get("scope")),
+		Org:   strings.TrimSpace(r.URL.Query().Get("org")),
+	}
+	if limitRaw := strings.TrimSpace(r.URL.Query().Get("limit")); limitRaw != "" {
+		if n, err := strconv.Atoi(limitRaw); err == nil && n > 0 {
+			input.Limit = n
+		}
+	}
+
+	repos, err := h.manager.ListGitHubRepos(r.Context(), input)
+	if err != nil {
+		writeError(w, githubErrorStatus(err), err.Error())
+		return
+	}
+
+	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
+	if search != "" {
+		filtered := repos[:0]
+		for _, v := range repos {
+			hay := strings.ToLower(v.NameWithOwner + " " + v.Description + " " + v.Language)
+			if strings.Contains(hay, search) {
+				filtered = append(filtered, v)
+			}
+		}
+		repos = filtered
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"repos": repos})
+}
+
+func (h *Handler) handleGitHubImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req service.ImportGitHubRepoInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	repo, err := h.manager.ImportGitHubRepo(r.Context(), req)
+	if err != nil {
+		writeError(w, githubErrorStatus(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]interface{}{
+		"repo":          repo,
+		"registry_path": h.manager.RegistryPath(),
+	})
+}
+
+// githubErrorStatus translates a service-layer error into an HTTP status.
+// Authentication-shaped failures become 401; everything else is 400.
+func githubErrorStatus(err error) int {
+	if err == nil {
+		return http.StatusInternalServerError
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "gh auth login") ||
+		strings.Contains(msg, "not authenticated") ||
+		strings.Contains(msg, "bad credentials") ||
+		strings.Contains(msg, "github api error 401") {
+		return http.StatusUnauthorized
+	}
+	if strings.Contains(msg, "github api error 403") {
+		return http.StatusForbidden
+	}
+	if strings.Contains(msg, "already exists") || strings.Contains(msg, "already imported") {
+		return http.StatusConflict
+	}
+	return http.StatusBadRequest
 }
 
 func (h *Handler) handleFeatures(w http.ResponseWriter, r *http.Request) {

@@ -29,6 +29,9 @@ type RepoRecord struct {
 	PreStartScript string `json:"pre_start_script,omitempty"`
 	RunScript      string `json:"run_script,omitempty"`
 	ReadinessCheck string `json:"readiness_check,omitempty"`
+	GithubOwner    string `json:"github_owner,omitempty"`
+	GithubName     string `json:"github_name,omitempty"`
+	GithubURL      string `json:"github_url,omitempty"`
 }
 
 type Registry struct {
