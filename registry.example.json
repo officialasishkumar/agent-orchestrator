@@ -2,11 +2,11 @@
   "repos": [
     {
       "key": "api-server",
-      "path": "/home/ayush/combined-workspace/api-server"
+      "path": "/home/ashish/combined-workspace/api-server"
     },
     {
       "key": "enterprise-ui",
-      "path": "/home/ayush/combined-workspace/enterprise-ui"
+      "path": "/home/ashish/combined-workspace/enterprise-ui"
     }
   ],
   "features": []

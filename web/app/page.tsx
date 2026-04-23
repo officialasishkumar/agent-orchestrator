@@ -37,6 +37,18 @@ type InspectInfo = {
   root_tmp_path: string;
 };
 
+type DirectoryEntry = {
+  name: string;
+  path: string;
+};
+
+type DirectoryListing = {
+  path: string;
+  parent_path: string | null;
+  home_path: string;
+  entries: DirectoryEntry[];
+};
+
 const apiBase = "/api/worktree";
 
 export default function HomePage() {
@@ -55,8 +67,27 @@ export default function HomePage() {
   const [statusText, setStatusText] = useState("Ready");
   const [busy, setBusy] = useState(false);
   const [addRepoKey, setAddRepoKey] = useState("");
+  const [directoryDialogOpen, setDirectoryDialogOpen] = useState(false);
+  const [directoryPath, setDirectoryPath] = useState("");
+  const [directoryParentPath, setDirectoryParentPath] = useState<string | null>(null);
+  const [directoryHomePath, setDirectoryHomePath] = useState("");
+  const [directoryEntries, setDirectoryEntries] = useState<DirectoryEntry[]>([]);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directoryError, setDirectoryError] = useState("");
+  const [showHiddenDirectories, setShowHiddenDirectories] = useState(false);
+  const [directorySearch, setDirectorySearch] = useState("");
 
   const selectedCount = useMemo(() => selectedRepoKeys.length, [selectedRepoKeys]);
+  const branchNamePreview = useMemo(() => branchNameFromWorkspaceName(featureName), [featureName]);
+  const filteredDirectoryEntries = useMemo(() => {
+    const query = directorySearch.trim().toLowerCase();
+    if (!query) {
+      return directoryEntries;
+    }
+    return directoryEntries.filter((entry) => {
+      return entry.name.toLowerCase().includes(query) || entry.path.toLowerCase().includes(query);
+    });
+  }, [directoryEntries, directorySearch]);
   const addableRepos = useMemo(() => {
     if (!selectedFeature) {
       return [] as RepoConfig[];
@@ -115,6 +146,57 @@ export default function HomePage() {
     setFeatures(payload.features || []);
   }
 
+  async function loadDirectory(pathValue?: string, showHidden = showHiddenDirectories) {
+    setDirectoryLoading(true);
+    setDirectoryError("");
+
+    try {
+      const params = new URLSearchParams();
+      const trimmedPath = pathValue?.trim();
+      if (trimmedPath) {
+        params.set("path", trimmedPath);
+      }
+      if (showHidden) {
+        params.set("show_hidden", "true");
+      }
+
+      const query = params.toString();
+      const res = await fetch(`/api/fs/dirs${query ? `?${query}` : ""}`);
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.error || "Failed to load folders");
+      }
+
+      const listing = payload as DirectoryListing;
+      setDirectoryPath(listing.path);
+      setDirectoryParentPath(listing.parent_path);
+      setDirectoryHomePath(listing.home_path);
+      setDirectoryEntries(listing.entries || []);
+      setDirectorySearch("");
+    } catch (err) {
+      setDirectoryError(errorMessage(err));
+    } finally {
+      setDirectoryLoading(false);
+    }
+  }
+
+  function openDirectoryDialog() {
+    setDirectoryDialogOpen(true);
+    void loadDirectory(newRepoPath);
+  }
+
+  function toggleHiddenDirectories() {
+    const nextValue = !showHiddenDirectories;
+    setShowHiddenDirectories(nextValue);
+    void loadDirectory(directoryPath || newRepoPath, nextValue);
+  }
+
+  function chooseDirectory(pathValue: string) {
+    setNewRepoPath(pathValue);
+    setDirectoryDialogOpen(false);
+    setStatusText(`Selected ${pathValue}`);
+  }
+
   async function createFeature(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -131,12 +213,12 @@ export default function HomePage() {
       });
       const payload = await res.json();
       if (!res.ok) {
-        throw new Error(payload.error || "Failed to create feature");
+        throw new Error(payload.error || "Failed to create workspace");
       }
       setFeatureName("");
       setSelectedRepoKeys([]);
       await loadFeatures();
-      setStatusText(`Created feature ${payload.feature.feature_name}`);
+      setStatusText(`Created workspace ${payload.feature.feature_name}`);
     } catch (err) {
       setStatusText(errorMessage(err));
     } finally {
@@ -207,7 +289,7 @@ export default function HomePage() {
       const res = await fetch(`${apiBase}/feature/inspect?name=${encodeURIComponent(name)}`);
       const payload = await res.json();
       if (!res.ok) {
-        throw new Error(payload.error || "Failed to inspect feature");
+        throw new Error(payload.error || "Failed to inspect workspace");
       }
       setInspectInfo(payload.inspect);
       setStatusText(`Inspect ready for ${name}`);
@@ -224,7 +306,7 @@ export default function HomePage() {
       const res = await fetch(`${apiBase}/feature?name=${encodeURIComponent(name)}`);
       const payload = await res.json();
       if (!res.ok) {
-        throw new Error(payload.error || "Failed to get feature");
+        throw new Error(payload.error || "Failed to get workspace");
       }
       setSelectedFeature(payload.feature);
       setStatusText(`Loaded ${name}`);
@@ -236,7 +318,7 @@ export default function HomePage() {
   }
 
   async function deleteFeature(name: string) {
-    const yes = window.confirm(`Delete feature "${name}" and clean tmux/worktrees?`);
+    const yes = window.confirm(`Delete workspace "${name}" and clean tmux/worktrees?`);
     if (!yes) {
       return;
     }
@@ -247,7 +329,7 @@ export default function HomePage() {
       });
       const payload = await res.json();
       if (!res.ok) {
-        throw new Error(payload.error || "Failed to delete feature");
+        throw new Error(payload.error || "Failed to delete workspace");
       }
       if (selectedFeature?.feature_name === name) {
         setSelectedFeature(null);
@@ -269,7 +351,7 @@ export default function HomePage() {
       return;
     }
     if (!addRepoKey) {
-      setStatusText("No addable repository available for this feature");
+      setStatusText("No addable repository available for this workspace");
       return;
     }
 
@@ -285,7 +367,7 @@ export default function HomePage() {
       });
       const payload = await res.json();
       if (!res.ok) {
-        throw new Error(payload.error || "Failed to add repo to feature");
+        throw new Error(payload.error || "Failed to add repo to workspace");
       }
       setSelectedFeature(payload.feature);
       await loadFeatures();
@@ -308,7 +390,7 @@ export default function HomePage() {
       <section className="hero">
         <div>
           <p className="kicker">Worktree Control Plane</p>
-          <h1>Feature Sessions</h1>
+          <h1>Branch Workspaces</h1>
           <p className="sub">API-backed orchestration for branch + worktree + tmux session creation.</p>
         </div>
         <div className="status">
@@ -330,13 +412,18 @@ export default function HomePage() {
               required
             />
             <label className="label">Repo Path</label>
-            <input
-              className="input"
-              placeholder="/home/ayush/code/api"
-              value={newRepoPath}
-              onChange={(e) => setNewRepoPath(e.target.value)}
-              required
-            />
+            <div className="pathField">
+              <input
+                className="input"
+                placeholder="/home/ashish/code/api"
+                value={newRepoPath}
+                onChange={(e) => setNewRepoPath(e.target.value)}
+                required
+              />
+              <button className="btn subtle" type="button" onClick={openDirectoryDialog} disabled={busy}>
+                Browse
+              </button>
+            </div>
             <label className="label">Pre-Start Script Path (optional)</label>
             <input
               className="input"
@@ -389,9 +476,9 @@ export default function HomePage() {
         </article>
 
         <article className="card">
-          <h2>Create Feature</h2>
+          <h2>Create Branch Workspace</h2>
           <form onSubmit={createFeature}>
-            <label className="label">Feature Name</label>
+            <label className="label">Branch / Workspace Name</label>
             <input
               className="input"
               placeholder="feat/save-report-with-pr"
@@ -399,6 +486,7 @@ export default function HomePage() {
               onChange={(e) => setFeatureName(e.target.value)}
               required
             />
+            {branchNamePreview ? <small className="formHint">Branch: {branchNamePreview}</small> : null}
             <label className="label">Session Provider</label>
             <select
               className="input"
@@ -437,7 +525,7 @@ export default function HomePage() {
 
         <article className="card wide">
           <div className="cardHead">
-            <h2>Features</h2>
+            <h2>Workspaces</h2>
             <button className="btn subtle" onClick={() => void refreshAll()} disabled={busy}>
               Refresh
             </button>
@@ -480,13 +568,13 @@ export default function HomePage() {
         </article>
 
         <article className="card">
-          <h2>Feature Details</h2>
+          <h2>Workspace Details</h2>
           {!selectedFeature ? (
-            <p className="muted">Choose a feature from the table.</p>
+            <p className="muted">Choose a workspace from the table.</p>
           ) : (
             <div className="stack">
               <p>
-                <strong>Name:</strong> {selectedFeature.feature_name}
+                <strong>Workspace:</strong> {selectedFeature.feature_name}
               </p>
               <p>
                 <strong>Root:</strong> {selectedFeature.root_tmp_path}
@@ -501,7 +589,7 @@ export default function HomePage() {
                 <strong>Session Command:</strong> {selectedFeature.session_launch_cmd || selectedFeature.claude_launch_cmd || "-"}
               </p>
               <div className="stack">
-                <label className="label">Add Repository To Feature</label>
+                <label className="label">Add Repository To Workspace</label>
                 {addableRepos.length === 0 ? (
                   <p className="muted">All registered repos are already attached.</p>
                 ) : (
@@ -543,11 +631,11 @@ export default function HomePage() {
         <article className="card">
           <h2>Inspect Output</h2>
           {!inspectInfo ? (
-            <p className="muted">Click Inspect on a feature to get session entry details.</p>
+            <p className="muted">Click Inspect on a workspace to get session entry details.</p>
           ) : (
             <div className="stack">
               <p>
-                <strong>Feature:</strong> {inspectInfo.feature_name}
+                <strong>Workspace:</strong> {inspectInfo.feature_name}
               </p>
               <p>
                 <strong>Session:</strong> {inspectInfo.tmux_session}
@@ -562,6 +650,103 @@ export default function HomePage() {
           )}
         </article>
       </section>
+
+      {directoryDialogOpen ? (
+        <div className="dialogBackdrop" role="presentation" onClick={() => setDirectoryDialogOpen(false)}>
+          <section
+            className="directoryDialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="directoryDialogTitle"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="dialogHead">
+              <div>
+                <h2 id="directoryDialogTitle">Select Repository Folder</h2>
+                <code className="pathCrumb">{directoryPath || "-"}</code>
+              </div>
+              <button
+                className="iconBtn"
+                type="button"
+                aria-label="Close directory picker"
+                title="Close"
+                onClick={() => setDirectoryDialogOpen(false)}
+              >
+                x
+              </button>
+            </div>
+
+            <div className="directoryToolbar">
+              <button
+                className="btn subtle"
+                type="button"
+                onClick={() => void loadDirectory(directoryHomePath)}
+                disabled={!directoryHomePath || directoryLoading}
+              >
+                Home
+              </button>
+              <button
+                className="btn subtle"
+                type="button"
+                onClick={() => void loadDirectory(directoryParentPath || undefined)}
+                disabled={!directoryParentPath || directoryLoading}
+              >
+                Parent
+              </button>
+              <button
+                className="btn primary"
+                type="button"
+                onClick={() => chooseDirectory(directoryPath)}
+                disabled={!directoryPath || directoryLoading}
+              >
+                Use This Folder
+              </button>
+            </div>
+
+            <div className="directorySearchRow">
+              <input
+                className="input"
+                type="search"
+                placeholder="Search folders"
+                value={directorySearch}
+                onChange={(event) => setDirectorySearch(event.target.value)}
+              />
+              <label className="toggleRow">
+                <input
+                  type="checkbox"
+                  checked={showHiddenDirectories}
+                  onChange={toggleHiddenDirectories}
+                  disabled={directoryLoading}
+                />
+                <span>Show dot folders</span>
+              </label>
+            </div>
+
+            {directoryError ? <p className="errText">{directoryError}</p> : null}
+
+            <div className="directoryList" aria-busy={directoryLoading}>
+              {directoryLoading ? (
+                <p className="muted">Loading...</p>
+              ) : filteredDirectoryEntries.length === 0 ? (
+                <p className="muted">No folders found.</p>
+              ) : (
+                filteredDirectoryEntries.map((entry) => (
+                  <button
+                    key={entry.path}
+                    className="directoryRow"
+                    type="button"
+                    onClick={() => void loadDirectory(entry.path)}
+                  >
+                    <span className="folderIcon" aria-hidden="true" />
+                    <span>{entry.name}</span>
+                    <small>{entry.path}</small>
+                  </button>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      ) : null}
     </main>
   );
 }
@@ -571,4 +756,12 @@ function errorMessage(err: unknown): string {
     return err.message;
   }
   return "Unknown error";
+}
+
+function branchNameFromWorkspaceName(name: string) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return "";
+  }
+  return trimmed.includes("/") ? trimmed : `feature/${trimmed}`;
 }

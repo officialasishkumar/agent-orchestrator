@@ -526,10 +526,6 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		launchProviderRaw := strings.TrimSpace(feature.SessionProvider)
-		launchCmd := strings.TrimSpace(feature.SessionLaunchCmd)
-		if launchCmd == "" {
-			launchCmd = strings.TrimSpace(feature.ClaudeLaunchCmd)
-		}
 		launchProvider, err := service.NormalizeSessionProvider(launchProviderRaw)
 		if err != nil {
 			h.logger.Warn("ws session recovery failed: invalid session provider",
@@ -541,18 +537,16 @@ func (h *Handler) handleFeatureWS(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if launchCmd == "" {
-			launchCmd, err = h.manager.LaunchCommandForProvider(launchProvider)
-			if err != nil {
-				h.logger.Warn("ws session recovery failed: provider command resolution",
-					zap.String("feature", featureName),
-					zap.String("session", info.TmuxSession),
-					zap.String("session_provider", launchProvider),
-					zap.Error(err),
-				)
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
+		launchCmd, err := h.manager.LaunchCommandForFeature(launchProvider, feature.SessionLaunchCmd, feature.ClaudeLaunchCmd)
+		if err != nil {
+			h.logger.Warn("ws session recovery failed: provider command resolution",
+				zap.String("feature", featureName),
+				zap.String("session", info.TmuxSession),
+				zap.String("session_provider", launchProvider),
+				zap.Error(err),
+			)
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
 		}
 		if err := tmuxops.ValidateShellCommand(launchCmd); err != nil {
 			h.logger.Warn("ws session recovery failed: invalid launch command",

@@ -219,7 +219,7 @@ func showFeaturePath(opts runOptions, args []string) error {
 		return err
 	}
 
-	fmt.Println(colorize("🔎 Feature:", colorBlue), feature.FeatureName)
+	fmt.Println(colorize("🔎 Workspace:", colorBlue), feature.FeatureName)
 	fmt.Println(colorize("📂 Root tmp path:", colorBlue), feature.RootTmpPath)
 	if feature.TmuxSessionName != "" {
 		fmt.Println(colorize("🧩 Tmux session:", colorBlue), feature.TmuxSessionName)
@@ -364,7 +364,7 @@ func promptRepoSelection(reader *bufio.Reader, repoKeys []string, repoMap map[st
 
 func promptFeatureName(reader *bufio.Reader) (string, error) {
 	for {
-		fmt.Print(colorize("🌿 Feature name (e.g. checkout-retry or feat/checkout-retry): ", colorBlue))
+		fmt.Print(colorize("🌿 Branch / workspace name (e.g. checkout-retry or feat/checkout-retry): ", colorBlue))
 		line, err := readLine(reader)
 		if err != nil {
 			return "", err
@@ -419,7 +419,7 @@ func readLine(reader *bufio.Reader) (string, error) {
 }
 
 func printCreatedSummary(feature model.FeatureRecord, registryPath string) {
-	fmt.Printf("%s Created feature %q\n", colorize("✅", colorGreen), feature.FeatureName)
+	fmt.Printf("%s Created workspace %q\n", colorize("✅", colorGreen), feature.FeatureName)
 	fmt.Println(colorize("📂 Root tmp path:", colorBlue), feature.RootTmpPath)
 	if feature.TmuxSessionName != "" {
 		fmt.Println(colorize("🧩 Tmux session:", colorBlue), feature.TmuxSessionName)
