@@ -255,7 +255,7 @@ export default function TerminalPage() {
     }
 
     if (!featureName) {
-      setStatusText("Feature name is missing");
+      setStatusText("Workspace name is missing");
       return;
     }
 
@@ -657,7 +657,7 @@ export default function TerminalPage() {
       <section className="terminalHero">
         <div>
           <p className="kicker">Live Session</p>
-          <h1>{featureName || "Unknown Feature"}</h1>
+          <h1>{featureName || "Unknown Workspace"}</h1>
           <p className="sub">{statusText}</p>
           {wsTarget ? <p className="sub">WS: {wsTarget}</p> : null}
         </div>
@@ -723,7 +723,7 @@ export default function TerminalPage() {
           ) : (
             <div className="stack">
               <p>
-                <strong>Feature:</strong> {inspectInfo.feature_name}
+                <strong>Workspace:</strong> {inspectInfo.feature_name}
               </p>
               <p>
                 <strong>Session:</strong> {inspectInfo.tmux_session}
@@ -738,7 +738,7 @@ export default function TerminalPage() {
           )}
           <label className="label">Repo Runtime</label>
           {!featureRecord || featureRecord.repos.length === 0 ? (
-            <p className="muted">No repos attached to this feature.</p>
+            <p className="muted">No repos attached to this workspace.</p>
           ) : (
             <div className="stack">
               {featureRecord.repos.map((repo) => {

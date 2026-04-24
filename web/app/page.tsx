@@ -1,74 +1,160 @@
 "use client";
 
-import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-type RepoConfig = {
-  key: string;
-  path: string;
-  pre_start_script?: string;
-  run_script?: string;
-  readiness_check?: string;
+import AppShell from "./components/AppShell";
+import RepoGrid from "./components/RepoGrid";
+import SearchBar from "./components/SearchBar";
+import OwnerChips, { type OwnerOption } from "./components/OwnerChips";
+import ImportDialog from "./components/ImportDialog";
+import LinkLocalDisclosure, { type LinkLocalValues } from "./components/LinkLocalDisclosure";
+import DirectoryPicker from "./components/DirectoryPicker";
+import CreateWorkspaceCard from "./components/CreateWorkspaceCard";
+import WorkspacesTable from "./components/WorkspacesTable";
+import WorkspaceDetails from "./components/WorkspaceDetails";
+import InspectPanel from "./components/InspectPanel";
+import Button from "./components/Button";
+import IconButton from "./components/IconButton";
+
+import useToast from "./components/useToast";
+import {
+  addRepoToFeature,
+  createFeature,
+  createRepo,
+  deleteFeature,
+  deleteRepo,
+  fetchDirectoryListing,
+  fetchFeatures,
+  fetchGitHubRepos,
+  fetchGitHubStatus,
+  fetchRepos,
+  getFeature,
+  importGitHubRepo,
+  inspectFeature
+} from "./lib/api";
+import type {
+  DirectoryListing,
+  FeatureRecord,
+  GitHubRepoView,
+  GitHubStatus,
+  ImportDraft,
+  InspectInfo,
+  OwnerFilter,
+  RepoConfig
+} from "./lib/types";
+import { errorMessage, sanitizeRegistryKey } from "./lib/utils";
+
+const EMPTY_LINK_LOCAL_VALUES: LinkLocalValues = {
+  key: "",
+  path: "",
+  pre_start_script: "",
+  run_script: "",
+  readiness_check: ""
 };
-
-type RepoWorktree = {
-  repo_key: string;
-  source_repo_path: string;
-  worktree_path: string;
-  branch_name: string;
-};
-
-type FeatureRecord = {
-  feature_name: string;
-  created_at: string;
-  root_tmp_path: string;
-  tmux_session_name?: string;
-  session_provider?: string;
-  session_launch_cmd?: string;
-  claude_launch_cmd?: string;
-  tmux_session_ready?: boolean;
-  repos: RepoWorktree[];
-};
-
-type InspectInfo = {
-  feature_name: string;
-  tmux_session: string;
-  attach_command: string;
-  root_tmp_path: string;
-};
-
-const apiBase = "/api/worktree";
 
 export default function HomePage() {
-  const [repos, setRepos] = useState<RepoConfig[]>([]);
-  const [selectedRepoKeys, setSelectedRepoKeys] = useState<string[]>([]);
-  const [newRepoKey, setNewRepoKey] = useState("");
-  const [newRepoPath, setNewRepoPath] = useState("");
-  const [newRepoPreStartScript, setNewRepoPreStartScript] = useState("");
-  const [newRepoRunScript, setNewRepoRunScript] = useState("");
-  const [newRepoReadinessCheck, setNewRepoReadinessCheck] = useState("");
-  const [features, setFeatures] = useState<FeatureRecord[]>([]);
-  const [featureName, setFeatureName] = useState("");
-  const [sessionProvider, setSessionProvider] = useState("claude");
-  const [selectedFeature, setSelectedFeature] = useState<FeatureRecord | null>(null);
-  const [inspectInfo, setInspectInfo] = useState<InspectInfo | null>(null);
-  const [statusText, setStatusText] = useState("Ready");
-  const [busy, setBusy] = useState(false);
-  const [addRepoKey, setAddRepoKey] = useState("");
+  const toast = useToast();
 
-  const selectedCount = useMemo(() => selectedRepoKeys.length, [selectedRepoKeys]);
+  // Registry / workspaces state.
+  const [repos, setRepos] = useState<RepoConfig[]>([]);
+  const [features, setFeatures] = useState<FeatureRecord[]>([]);
+  const [selectedFeature, setSelectedFeature] = useState<FeatureRecord | null>(null);
+  const [inspect, setInspect] = useState<InspectInfo | null>(null);
+  const [addRepoKey, setAddRepoKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [statusText, setStatusText] = useState("Ready");
+
+  // Workspace creation state.
+  const [featureName, setFeatureName] = useState("");
+  const [provider, setProvider] = useState("claude");
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+
+  // GitHub state.
+  const [ghStatus, setGhStatus] = useState<GitHubStatus | null>(null);
+  const [ghStatusLoading, setGhStatusLoading] = useState(true);
+  const [ghRepos, setGhRepos] = useState<GitHubRepoView[]>([]);
+  const [ghReposLoading, setGhReposLoading] = useState(false);
+  const [ghError, setGhError] = useState<string | null>(null);
+  const [ghOwner, setGhOwner] = useState<OwnerFilter>("all");
+  const [ghSearch, setGhSearch] = useState("");
+
+  // Import dialog state.
+  const [importDraft, setImportDraft] = useState<ImportDraft | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  // Link-local form state + its disclosure open state.
+  const [linkLocalValues, setLinkLocalValues] = useState<LinkLocalValues>(EMPTY_LINK_LOCAL_VALUES);
+
+  // Directory picker state.
+  const [dirOpen, setDirOpen] = useState(false);
+  const [dirListing, setDirListing] = useState<DirectoryListing | null>(null);
+  const [dirSearch, setDirSearch] = useState("");
+  const [dirShowHidden, setDirShowHidden] = useState(false);
+  const [dirLoading, setDirLoading] = useState(false);
+  const [dirError, setDirError] = useState<string | null>(null);
+
   const addableRepos = useMemo(() => {
-    if (!selectedFeature) {
-      return [] as RepoConfig[];
-    }
-    const alreadyAttached = new Set(selectedFeature.repos.map((r) => r.repo_key));
-    return repos.filter((r) => !alreadyAttached.has(r.key));
+    if (!selectedFeature) return [] as RepoConfig[];
+    const attached = new Set(selectedFeature.repos.map((r) => r.repo_key));
+    return repos.filter((r) => !attached.has(r.key));
   }, [repos, selectedFeature]);
 
-  useEffect(() => {
-    void refreshAll();
-  }, []);
+  const filteredGhRepos = useMemo(() => {
+    const q = ghSearch.trim().toLowerCase();
+    if (!q) return ghRepos;
+    return ghRepos.filter((r) => {
+      const hay = `${r.name_with_owner} ${r.description ?? ""} ${r.language ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [ghRepos, ghSearch]);
 
+  const ownerOptions = useMemo<OwnerOption[]>(() => {
+    const options: OwnerOption[] = [{ value: "all", label: "All" }];
+    if (ghStatus?.user) {
+      options.push({
+        value: "mine",
+        label: `@${ghStatus.user.login}`,
+        avatarUrl: ghStatus.user.avatar_url
+      });
+    }
+    for (const org of ghStatus?.orgs ?? []) {
+      options.push({
+        value: org.login,
+        label: `@${org.login}`,
+        avatarUrl: org.avatar_url
+      });
+    }
+    return options;
+  }, [ghStatus]);
+
+  // Boot: load everything in parallel.
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [r, f, s] = await Promise.all([fetchRepos(), fetchFeatures(), fetchGitHubStatus()]);
+        setRepos(r);
+        setFeatures(f);
+        setGhStatus(s);
+        setStatusText("Ready");
+      } catch (err) {
+        setStatusText(errorMessage(err));
+        toast.push("Could not load data", { kind: "error", description: errorMessage(err) });
+      } finally {
+        setGhStatusLoading(false);
+      }
+    })();
+  }, [toast]);
+
+  // Keep selected repo list pruned.
+  useEffect(() => {
+    setSelectedKeys((prev) => {
+      const allowed = new Set(repos.map((r) => r.key));
+      return prev.filter((k) => allowed.has(k));
+    });
+  }, [repos]);
+
+  // Refresh add-repo-to-workspace select when the addable list changes.
   useEffect(() => {
     if (addableRepos.length === 0) {
       setAddRepoKey("");
@@ -79,496 +165,469 @@ export default function HomePage() {
     }
   }, [addableRepos, addRepoKey]);
 
-  async function refreshAll() {
+  // Load GitHub repos whenever we are authenticated or owner filter changes.
+  useEffect(() => {
+    if (!ghStatus?.authenticated) {
+      setGhRepos([]);
+      return;
+    }
+    void loadGhRepos(ghOwner);
+  }, [ghStatus?.authenticated, ghOwner]);
+
+  const loadGhRepos = useCallback(
+    async (owner: OwnerFilter) => {
+      setGhReposLoading(true);
+      setGhError(null);
+      try {
+        let scope: "all" | "mine" | "org" = "all";
+        let org: string | undefined;
+        if (owner === "mine") scope = "mine";
+        else if (owner !== "all") {
+          scope = "org";
+          org = owner;
+        }
+        const list = await fetchGitHubRepos({ scope, org, limit: 300 });
+        setGhRepos(list);
+      } catch (err) {
+        setGhError(errorMessage(err));
+      } finally {
+        setGhReposLoading(false);
+      }
+    },
+    []
+  );
+
+  const refreshRegistry = useCallback(async () => {
+    try {
+      const [r, f] = await Promise.all([fetchRepos(), fetchFeatures()]);
+      setRepos(r);
+      setFeatures(f);
+    } catch (err) {
+      toast.push("Refresh failed", { kind: "error", description: errorMessage(err) });
+    }
+  }, [toast]);
+
+  const refreshAll = useCallback(async () => {
     setBusy(true);
     try {
-      await loadRepos();
-      await loadFeatures();
+      const [r, f, s] = await Promise.all([fetchRepos(), fetchFeatures(), fetchGitHubStatus()]);
+      setRepos(r);
+      setFeatures(f);
+      setGhStatus(s);
+      if (s.authenticated) await loadGhRepos(ghOwner);
       setStatusText("Synced");
     } catch (err) {
       setStatusText(errorMessage(err));
+      toast.push("Refresh failed", { kind: "error", description: errorMessage(err) });
     } finally {
       setBusy(false);
     }
-  }
+  }, [ghOwner, loadGhRepos, toast]);
 
-  async function loadRepos() {
-    const res = await fetch(`${apiBase}/repos`);
-    const payload = await res.json();
-    if (!res.ok) {
-      throw new Error(payload.error || "Failed to load repos");
-    }
-    const nextRepos: RepoConfig[] = payload.repos || [];
-    setRepos(nextRepos);
-    setSelectedRepoKeys((prev) => {
-      const allowed = new Set(nextRepos.map((repo) => repo.key));
-      return prev.filter((key) => allowed.has(key));
+  // --- Actions -------------------------------------------------------------
+
+  async function handleImportStart(repo: GitHubRepoView) {
+    setImportError(null);
+    setImportDraft({
+      repo,
+      key: sanitizeRegistryKey(repo.name),
+      pre_start_script: "",
+      run_script: "",
+      readiness_check: ""
     });
   }
 
-  async function loadFeatures() {
-    const res = await fetch(`${apiBase}/features`);
-    const payload = await res.json();
-    if (!res.ok) {
-      throw new Error(payload.error || "Failed to load features");
+  async function submitImport() {
+    if (!importDraft) return;
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      await importGitHubRepo({
+        owner: importDraft.repo.owner,
+        name: importDraft.repo.name,
+        key: importDraft.key.trim(),
+        pre_start_script: importDraft.pre_start_script.trim(),
+        run_script: importDraft.run_script.trim(),
+        readiness_check: importDraft.readiness_check.trim()
+      });
+      toast.push("Repository imported", {
+        kind: "success",
+        description: `${importDraft.repo.name_with_owner} is ready for workspaces.`
+      });
+      setImportDraft(null);
+      await refreshRegistry();
+      await loadGhRepos(ghOwner);
+    } catch (err) {
+      setImportError(errorMessage(err));
+    } finally {
+      setImportBusy(false);
     }
-    setFeatures(payload.features || []);
   }
 
-  async function createFeature(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function handleUnlink(key: string) {
+    const ok = window.confirm(`Remove "${key}" from the registry? The local clone is untouched.`);
+    if (!ok) return;
     setBusy(true);
-    setInspectInfo(null);
     try {
-      const res = await fetch(`${apiBase}/features`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          feature_name: featureName.trim(),
-          repo_keys: selectedRepoKeys,
-          session_provider: sessionProvider
-        })
+      await deleteRepo(key);
+      toast.push("Removed from registry", { kind: "info", description: key });
+      await refreshRegistry();
+      if (ghStatus?.authenticated) await loadGhRepos(ghOwner);
+    } catch (err) {
+      toast.push("Unlink failed", { kind: "error", description: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitLinkLocal() {
+    setBusy(true);
+    try {
+      await createRepo({
+        key: linkLocalValues.key.trim(),
+        path: linkLocalValues.path.trim(),
+        pre_start_script: linkLocalValues.pre_start_script.trim(),
+        run_script: linkLocalValues.run_script.trim(),
+        readiness_check: linkLocalValues.readiness_check.trim()
       });
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Failed to create feature");
-      }
+      toast.push("Repository linked", { kind: "success", description: linkLocalValues.key });
+      setLinkLocalValues(EMPTY_LINK_LOCAL_VALUES);
+      await refreshRegistry();
+    } catch (err) {
+      toast.push("Link failed", { kind: "error", description: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitCreateWorkspace() {
+    setBusy(true);
+    try {
+      const next = await createFeature({
+        feature_name: featureName.trim(),
+        repo_keys: selectedKeys,
+        session_provider: provider
+      });
+      toast.push("Workspace created", {
+        kind: "success",
+        description: next.feature_name
+      });
       setFeatureName("");
-      setSelectedRepoKeys([]);
-      await loadFeatures();
-      setStatusText(`Created feature ${payload.feature.feature_name}`);
+      setSelectedKeys([]);
+      await refreshRegistry();
     } catch (err) {
-      setStatusText(errorMessage(err));
+      toast.push("Workspace creation failed", { kind: "error", description: errorMessage(err) });
     } finally {
       setBusy(false);
     }
   }
 
-  async function createRepo(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      const res = await fetch(`${apiBase}/repos`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          key: newRepoKey.trim(),
-          path: newRepoPath.trim(),
-          pre_start_script: newRepoPreStartScript.trim(),
-          run_script: newRepoRunScript.trim(),
-          readiness_check: newRepoReadinessCheck.trim()
-        })
-      });
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Failed to create repo");
-      }
-      setNewRepoKey("");
-      setNewRepoPath("");
-      setNewRepoPreStartScript("");
-      setNewRepoRunScript("");
-      setNewRepoReadinessCheck("");
-      await loadRepos();
-      setStatusText(`Added repo ${payload.repo.key}`);
-    } catch (err) {
-      setStatusText(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+  function toggleKey(key: string) {
+    setSelectedKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
   }
 
-  async function deleteRepo(repoKey: string) {
-    const yes = window.confirm(`Delete repository "${repoKey}" from registry?`);
-    if (!yes) {
-      return;
-    }
-
+  async function handleViewDetails(name: string) {
     setBusy(true);
     try {
-      const res = await fetch(`${apiBase}/repos?key=${encodeURIComponent(repoKey)}`, {
-        method: "DELETE"
-      });
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Failed to delete repo");
-      }
-      await loadRepos();
-      setStatusText(`Deleted repo ${repoKey}`);
-    } catch (err) {
-      setStatusText(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function inspectFeature(name: string) {
-    setBusy(true);
-    try {
-      const res = await fetch(`${apiBase}/feature/inspect?name=${encodeURIComponent(name)}`);
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Failed to inspect feature");
-      }
-      setInspectInfo(payload.inspect);
-      setStatusText(`Inspect ready for ${name}`);
-    } catch (err) {
-      setStatusText(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function viewFeature(name: string) {
-    setBusy(true);
-    try {
-      const res = await fetch(`${apiBase}/feature?name=${encodeURIComponent(name)}`);
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Failed to get feature");
-      }
-      setSelectedFeature(payload.feature);
+      const feature = await getFeature(name);
+      setSelectedFeature(feature);
       setStatusText(`Loaded ${name}`);
     } catch (err) {
-      setStatusText(errorMessage(err));
+      toast.push("Could not load workspace", { kind: "error", description: errorMessage(err) });
     } finally {
       setBusy(false);
     }
   }
 
-  async function deleteFeature(name: string) {
-    const yes = window.confirm(`Delete feature "${name}" and clean tmux/worktrees?`);
-    if (!yes) {
-      return;
-    }
+  async function handleInspect(name: string) {
     setBusy(true);
     try {
-      const res = await fetch(`${apiBase}/feature?name=${encodeURIComponent(name)}&force=true`, {
-        method: "DELETE"
-      });
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Failed to delete feature");
-      }
-      if (selectedFeature?.feature_name === name) {
-        setSelectedFeature(null);
-      }
-      if (inspectInfo?.feature_name === name) {
-        setInspectInfo(null);
-      }
-      await loadFeatures();
-      setStatusText(`Deleted ${name}`);
+      const info = await inspectFeature(name);
+      setInspect(info);
+      setStatusText(`Inspect ready for ${name}`);
     } catch (err) {
-      setStatusText(errorMessage(err));
+      toast.push("Inspect failed", { kind: "error", description: errorMessage(err) });
     } finally {
       setBusy(false);
     }
   }
 
-  async function addRepoToFeature() {
-    if (!selectedFeature) {
-      return;
-    }
-    if (!addRepoKey) {
-      setStatusText("No addable repository available for this feature");
-      return;
-    }
-
+  async function handleDelete(name: string) {
+    const ok = window.confirm(`Delete workspace "${name}" and clean tmux/worktrees?`);
+    if (!ok) return;
     setBusy(true);
     try {
-      const res = await fetch(`${apiBase}/feature/repo`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          feature_name: selectedFeature.feature_name,
-          repo_key: addRepoKey
-        })
-      });
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Failed to add repo to feature");
-      }
-      setSelectedFeature(payload.feature);
-      await loadFeatures();
-      setStatusText(`Added ${addRepoKey} to ${selectedFeature.feature_name}`);
+      await deleteFeature(name, true);
+      if (selectedFeature?.feature_name === name) setSelectedFeature(null);
+      if (inspect?.feature_name === name) setInspect(null);
+      toast.push("Workspace deleted", { kind: "info", description: name });
+      await refreshRegistry();
     } catch (err) {
-      setStatusText(errorMessage(err));
+      toast.push("Delete failed", { kind: "error", description: errorMessage(err) });
     } finally {
       setBusy(false);
     }
   }
 
-  function toggleRepo(repoKey: string) {
-    setSelectedRepoKeys((prev) =>
-      prev.includes(repoKey) ? prev.filter((k) => k !== repoKey) : [...prev, repoKey]
-    );
+  async function handleAttachRepo() {
+    if (!selectedFeature || !addRepoKey) return;
+    setBusy(true);
+    try {
+      const next = await addRepoToFeature(selectedFeature.feature_name, addRepoKey);
+      setSelectedFeature(next);
+      toast.push("Repository attached", {
+        kind: "success",
+        description: `${addRepoKey} → ${selectedFeature.feature_name}`
+      });
+      await refreshRegistry();
+    } catch (err) {
+      toast.push("Attach failed", { kind: "error", description: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
   }
+
+  // --- Directory picker ----------------------------------------------------
+
+  async function loadDirectory(pathValue?: string, overrideHidden?: boolean) {
+    setDirLoading(true);
+    setDirError(null);
+    try {
+      const listing = await fetchDirectoryListing(pathValue, overrideHidden ?? dirShowHidden);
+      setDirListing(listing);
+      setDirSearch("");
+    } catch (err) {
+      setDirError(errorMessage(err));
+    } finally {
+      setDirLoading(false);
+    }
+  }
+
+  function openDirectoryPicker() {
+    setDirOpen(true);
+    void loadDirectory(linkLocalValues.path || undefined);
+  }
+
+  function handleToggleHidden() {
+    const next = !dirShowHidden;
+    setDirShowHidden(next);
+    void loadDirectory(dirListing?.path, next);
+  }
+
+  function handleDirectoryChoose(pathValue: string) {
+    setLinkLocalValues((prev) => ({ ...prev, path: pathValue }));
+    setDirOpen(false);
+    setStatusText(`Selected ${pathValue}`);
+  }
+
+  // --- Render --------------------------------------------------------------
+
+  const ghConnected = Boolean(ghStatus?.authenticated);
 
   return (
-    <main className="page">
-      <section className="hero">
-        <div>
-          <p className="kicker">Worktree Control Plane</p>
-          <h1>Feature Sessions</h1>
-          <p className="sub">API-backed orchestration for branch + worktree + tmux session creation.</p>
-        </div>
-        <div className="status">
-          <span className={busy ? "dot busy" : "dot"} />
-          <span>{statusText}</span>
-        </div>
-      </section>
+    <AppShell
+      statusText={statusText}
+      statusBusy={busy}
+      ghStatus={ghStatus}
+      ghStatusLoading={ghStatusLoading}
+    >
+      <RepoPickerSection
+        ghConnected={ghConnected}
+        ghStatus={ghStatus}
+        ghReposLoading={ghReposLoading}
+        ghError={ghError}
+        ghSearch={ghSearch}
+        onGhSearchChange={setGhSearch}
+        ghOwner={ghOwner}
+        onGhOwnerChange={setGhOwner}
+        ownerOptions={ownerOptions}
+        repos={filteredGhRepos}
+        onImport={handleImportStart}
+        onUnlink={handleUnlink}
+        busy={busy || importBusy}
+        onRefresh={() => {
+          void loadGhRepos(ghOwner);
+        }}
+      />
 
-      <section className="grid">
-        <article className="card">
-          <h2>Repository Registry</h2>
-          <form onSubmit={createRepo} className="stack">
-            <label className="label">Repo Key</label>
-            <input
-              className="input"
-              placeholder="api"
-              value={newRepoKey}
-              onChange={(e) => setNewRepoKey(e.target.value)}
-              required
-            />
-            <label className="label">Repo Path</label>
-            <input
-              className="input"
-              placeholder="/home/ayush/code/api"
-              value={newRepoPath}
-              onChange={(e) => setNewRepoPath(e.target.value)}
-              required
-            />
-            <label className="label">Pre-Start Script Path (optional)</label>
-            <input
-              className="input"
-              placeholder="scripts/pre-start.sh"
-              value={newRepoPreStartScript}
-              onChange={(e) => setNewRepoPreStartScript(e.target.value)}
-            />
-            <label className="label">Run Script Path (optional)</label>
-            <input
-              className="input"
-              placeholder="scripts/run.sh"
-              value={newRepoRunScript}
-              onChange={(e) => setNewRepoRunScript(e.target.value)}
-            />
-            <label className="label">Readiness Check Script Path (optional)</label>
-            <input
-              className="input"
-              placeholder="scripts/readiness.sh"
-              value={newRepoReadinessCheck}
-              onChange={(e) => setNewRepoReadinessCheck(e.target.value)}
-            />
-            <button className="btn primary" type="submit" disabled={busy}>
-              Add Repo
-            </button>
-          </form>
-          <label className="label">Registered Repos</label>
-          <div className="repoList">
-            {repos.length === 0 ? (
-              <p className="muted">No repos registered yet.</p>
-            ) : (
-              repos.map((repo) => (
-                <div key={repo.key} className="repoRow">
-                  <span>{repo.key}</span>
-                  <small>{repo.path}</small>
-                  {repo.pre_start_script ? <small>pre-start: {repo.pre_start_script}</small> : null}
-                  {repo.run_script ? <small>run: {repo.run_script}</small> : null}
-                  {repo.readiness_check ? <small>readiness: {repo.readiness_check}</small> : null}
-                  <button
-                    className="btn danger"
-                    type="button"
-                    onClick={() => void deleteRepo(repo.key)}
-                    disabled={busy}
-                  >
-                    Delete
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </article>
+      <LinkLocalDisclosure
+        values={linkLocalValues}
+        onChange={setLinkLocalValues}
+        onBrowse={openDirectoryPicker}
+        onSubmit={submitLinkLocal}
+        busy={busy}
+      />
 
-        <article className="card">
-          <h2>Create Feature</h2>
-          <form onSubmit={createFeature}>
-            <label className="label">Feature Name</label>
-            <input
-              className="input"
-              placeholder="feat/save-report-with-pr"
-              value={featureName}
-              onChange={(e) => setFeatureName(e.target.value)}
-              required
-            />
-            <label className="label">Session Provider</label>
-            <select
-              className="input"
-              value={sessionProvider}
-              onChange={(e) => setSessionProvider(e.target.value)}
-              required
-            >
-              <option value="claude">claude</option>
-              <option value="codex">codex</option>
-            </select>
+      <div className="twoColPanels">
+        <CreateWorkspaceCard
+          featureName={featureName}
+          onFeatureNameChange={setFeatureName}
+          provider={provider}
+          onProviderChange={setProvider}
+          repos={repos}
+          selectedKeys={selectedKeys}
+          onToggleKey={toggleKey}
+          onRemoveKey={handleUnlink}
+          onSubmit={submitCreateWorkspace}
+          busy={busy}
+        />
+        <WorkspacesTable
+          features={features}
+          openHref={(name) => `/terminal/${encodeURIComponent(name)}`}
+          onViewDetails={handleViewDetails}
+          onInspect={handleInspect}
+          onDelete={handleDelete}
+          onRefresh={() => void refreshAll()}
+          busy={busy}
+        />
+      </div>
 
-            <label className="label">Repos ({selectedCount} selected)</label>
-            <div className="repoList">
-              {repos.length === 0 ? (
-                <p className="muted">Add repos in Repository Registry first.</p>
-              ) : (
-                repos.map((repo) => (
-                  <label key={repo.key} className="repoRow">
-                    <input
-                      type="checkbox"
-                      checked={selectedRepoKeys.includes(repo.key)}
-                      onChange={() => toggleRepo(repo.key)}
-                    />
-                    <span>{repo.key}</span>
-                    <small>{repo.path}</small>
-                  </label>
-                ))
-              )}
-            </div>
+      <div className="twoColPanels">
+        <WorkspaceDetails
+          feature={selectedFeature}
+          addableRepos={addableRepos}
+          addRepoKey={addRepoKey}
+          onAddRepoKeyChange={setAddRepoKey}
+          onAttachRepo={handleAttachRepo}
+          busy={busy}
+        />
+        <InspectPanel info={inspect} />
+      </div>
 
-            <button className="btn primary" type="submit" disabled={busy}>
-              Create
-            </button>
-          </form>
-        </article>
+      <ImportDialog
+        open={Boolean(importDraft)}
+        draft={importDraft}
+        onChange={setImportDraft}
+        onSubmit={submitImport}
+        onCancel={() => setImportDraft(null)}
+        cloneRoot={ghStatus?.clone_root}
+        busy={importBusy}
+        error={importError}
+      />
 
-        <article className="card wide">
-          <div className="cardHead">
-            <h2>Features</h2>
-            <button className="btn subtle" onClick={() => void refreshAll()} disabled={busy}>
-              Refresh
-            </button>
-          </div>
-          <div className="tableWrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Repos</th>
-                  <th>Tmux</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {features.map((f) => (
-                  <tr key={f.feature_name}>
-                    <td>{f.feature_name}</td>
-                    <td>{f.repos.map((r) => r.repo_key).join(", ")}</td>
-                    <td>{f.tmux_session_name || "-"}</td>
-                    <td className="actions">
-                      <button className="btn subtle" onClick={() => void viewFeature(f.feature_name)}>
-                        View
-                      </button>
-                      <Link className="btn subtle" href={`/terminal/${encodeURIComponent(f.feature_name)}`}>
-                        Open
-                      </Link>
-                      <button className="btn subtle" onClick={() => void inspectFeature(f.feature_name)}>
-                        Inspect
-                      </button>
-                      <button className="btn danger" onClick={() => void deleteFeature(f.feature_name)}>
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </article>
-
-        <article className="card">
-          <h2>Feature Details</h2>
-          {!selectedFeature ? (
-            <p className="muted">Choose a feature from the table.</p>
-          ) : (
-            <div className="stack">
-              <p>
-                <strong>Name:</strong> {selectedFeature.feature_name}
-              </p>
-              <p>
-                <strong>Root:</strong> {selectedFeature.root_tmp_path}
-              </p>
-              <p>
-                <strong>Tmux:</strong> {selectedFeature.tmux_session_name || "-"}
-              </p>
-              <p>
-                <strong>Session Provider:</strong> {selectedFeature.session_provider || "claude"}
-              </p>
-              <p>
-                <strong>Session Command:</strong> {selectedFeature.session_launch_cmd || selectedFeature.claude_launch_cmd || "-"}
-              </p>
-              <div className="stack">
-                <label className="label">Add Repository To Feature</label>
-                {addableRepos.length === 0 ? (
-                  <p className="muted">All registered repos are already attached.</p>
-                ) : (
-                  <div className="actions">
-                    <select
-                      className="input"
-                      value={addRepoKey}
-                      onChange={(e) => setAddRepoKey(e.target.value)}
-                      disabled={busy}
-                    >
-                      {addableRepos.map((repo) => (
-                        <option key={repo.key} value={repo.key}>
-                          {repo.key}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      className="btn primary"
-                      type="button"
-                      onClick={() => void addRepoToFeature()}
-                      disabled={busy}
-                    >
-                      Add Repo
-                    </button>
-                  </div>
-                )}
-              </div>
-              <ul>
-                {selectedFeature.repos.map((repo) => (
-                  <li key={repo.repo_key}>
-                    {repo.repo_key} {"->"} {repo.worktree_path}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </article>
-
-        <article className="card">
-          <h2>Inspect Output</h2>
-          {!inspectInfo ? (
-            <p className="muted">Click Inspect on a feature to get session entry details.</p>
-          ) : (
-            <div className="stack">
-              <p>
-                <strong>Feature:</strong> {inspectInfo.feature_name}
-              </p>
-              <p>
-                <strong>Session:</strong> {inspectInfo.tmux_session}
-              </p>
-              <p>
-                <strong>Root:</strong> {inspectInfo.root_tmp_path}
-              </p>
-              <p>
-                <strong>Attach:</strong> <code>{inspectInfo.attach_command}</code>
-              </p>
-            </div>
-          )}
-        </article>
-      </section>
-    </main>
+      <DirectoryPicker
+        open={dirOpen}
+        listing={dirListing}
+        search={dirSearch}
+        showHidden={dirShowHidden}
+        loading={dirLoading}
+        error={dirError}
+        onNavigate={(path) => {
+          void loadDirectory(path);
+        }}
+        onSearchChange={setDirSearch}
+        onToggleHidden={handleToggleHidden}
+        onChoose={handleDirectoryChoose}
+        onClose={() => setDirOpen(false)}
+      />
+    </AppShell>
   );
 }
 
-function errorMessage(err: unknown): string {
-  if (err instanceof Error) {
-    return err.message;
-  }
-  return "Unknown error";
+type RepoPickerSectionProps = {
+  ghConnected: boolean;
+  ghStatus: GitHubStatus | null;
+  ghReposLoading: boolean;
+  ghError: string | null;
+  ghSearch: string;
+  onGhSearchChange: (v: string) => void;
+  ghOwner: OwnerFilter;
+  onGhOwnerChange: (v: OwnerFilter) => void;
+  ownerOptions: OwnerOption[];
+  repos: GitHubRepoView[];
+  onImport: (repo: GitHubRepoView) => void;
+  onUnlink: (key: string) => void;
+  busy: boolean;
+  onRefresh: () => void;
+};
+
+function RepoPickerSection({
+  ghConnected,
+  ghStatus,
+  ghReposLoading,
+  ghError,
+  ghSearch,
+  onGhSearchChange,
+  ghOwner,
+  onGhOwnerChange,
+  ownerOptions,
+  repos,
+  onImport,
+  onUnlink,
+  busy,
+  onRefresh
+}: RepoPickerSectionProps) {
+  return (
+    <section className="panel panelPrimary">
+      <header className="panelHead">
+        <div>
+          <p className="kicker">Repositories</p>
+          <h2>Import from GitHub</h2>
+          <p className="sub thin">
+            Everything you can access — personal and org repos. Cloned into{" "}
+            <code className="mono">{ghStatus?.clone_root ?? "~/repos"}/&lt;owner&gt;/&lt;name&gt;</code>.
+          </p>
+        </div>
+        <IconButton
+          label="Refresh repositories"
+          icon={
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 12a9 9 0 0 1-15.5 6.36L3 17" />
+              <path d="M3 12a9 9 0 0 1 15.5-6.36L21 7" />
+              <path d="M21 3v4h-4" />
+              <path d="M3 21v-4h4" />
+            </svg>
+          }
+          variant="subtle"
+          size="md"
+          onClick={onRefresh}
+          disabled={ghReposLoading || busy}
+        />
+      </header>
+
+      {!ghConnected ? (
+        <div className="emptyCallout">
+          <h3>Connect to GitHub</h3>
+          {!ghStatus?.installed ? (
+            <p className="muted">
+              The <code className="mono">gh</code> CLI isn&apos;t installed. Grab it from{" "}
+              <a href="https://cli.github.com/" target="_blank" rel="noreferrer">cli.github.com</a>, then run{" "}
+              <code className="mono">gh auth login</code>. We&apos;ll pick up the token automatically.
+            </p>
+          ) : (
+            <p className="muted">
+              Run <code className="mono">gh auth login</code> in a terminal and refresh this page.
+              {ghStatus?.message ? ` ${ghStatus.message}` : ""}
+            </p>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="pickerToolbar">
+            <SearchBar
+              value={ghSearch}
+              onChange={onGhSearchChange}
+              placeholder="Search repositories"
+              fullWidth
+            />
+            <OwnerChips
+              value={ghOwner}
+              onChange={(v) => onGhOwnerChange(v as OwnerFilter)}
+              options={ownerOptions}
+              ariaLabel="Filter by owner"
+            />
+          </div>
+          <RepoGrid
+            repos={repos}
+            loading={ghReposLoading}
+            error={ghError}
+            onImport={onImport}
+            onUnlink={onUnlink}
+            busy={busy}
+            emptyMessage={ghSearch ? "No repositories match your search." : "No repositories found."}
+          />
+        </>
+      )}
+    </section>
+  );
 }

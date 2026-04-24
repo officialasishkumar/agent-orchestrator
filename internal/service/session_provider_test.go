@@ -75,8 +75,9 @@ func TestLaunchCommandForProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchCommandForProvider(codex) failed: %v", err)
 	}
-	if codexCmd != "codex --print" {
-		t.Fatalf("codex command mismatch: got=%q", codexCmd)
+	wantCodexCmd := "codex --print " + CodexBypassFlag
+	if codexCmd != wantCodexCmd {
+		t.Fatalf("codex command mismatch: got=%q want=%q", codexCmd, wantCodexCmd)
 	}
 }
 
@@ -103,7 +104,63 @@ func TestLaunchCommandForProviderReadsEnvDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchCommandForProvider(codex) failed: %v", err)
 	}
-	if codexCmd != "codex --env" {
+	wantCodexCmd := "codex --env " + CodexBypassFlag
+	if codexCmd != wantCodexCmd {
 		t.Fatalf("codex env command mismatch: got=%q", codexCmd)
+	}
+}
+
+func TestCodexLaunchCommandForProviderIncludesBypassFlag(t *testing.T) {
+	mgr, err := NewManager(ManagerOptions{
+		RegistryPath: filepath.Join(t.TempDir(), "features.json"),
+	})
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	codexCmd, err := mgr.LaunchCommandForProvider(SessionProviderCodex)
+	if err != nil {
+		t.Fatalf("LaunchCommandForProvider(codex) failed: %v", err)
+	}
+	if codexCmd != DefaultCodexCmd {
+		t.Fatalf("codex command mismatch: got=%q want=%q", codexCmd, DefaultCodexCmd)
+	}
+}
+
+func TestCodexEnvLaunchCommandGetsBypassFlag(t *testing.T) {
+	t.Setenv(CodexCmdEnvVar, "codex --model gpt-5.4")
+
+	mgr, err := NewManager(ManagerOptions{
+		RegistryPath: filepath.Join(t.TempDir(), "features.json"),
+	})
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	codexCmd, err := mgr.LaunchCommandForProvider(SessionProviderCodex)
+	if err != nil {
+		t.Fatalf("LaunchCommandForProvider(codex) failed: %v", err)
+	}
+	want := "codex --model gpt-5.4 " + CodexBypassFlag
+	if codexCmd != want {
+		t.Fatalf("codex env command mismatch: got=%q want=%q", codexCmd, want)
+	}
+}
+
+func TestCodexFeatureRecoveryCommandGetsBypassFlag(t *testing.T) {
+	mgr, err := NewManager(ManagerOptions{
+		RegistryPath: filepath.Join(t.TempDir(), "features.json"),
+	})
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	codexCmd, err := mgr.LaunchCommandForFeature(SessionProviderCodex, "codex --model gpt-5.4", "")
+	if err != nil {
+		t.Fatalf("LaunchCommandForFeature(codex) failed: %v", err)
+	}
+	want := "codex --model gpt-5.4 " + CodexBypassFlag
+	if codexCmd != want {
+		t.Fatalf("codex recovery command mismatch: got=%q want=%q", codexCmd, want)
 	}
 }

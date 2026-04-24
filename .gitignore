@@ -3,6 +3,7 @@ node_modules/
 web/node_modules/
 .next/
 web/.next/
+web/tsconfig.tsbuildinfo
 
 # Local built binaries
 /worktreectl

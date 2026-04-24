@@ -28,7 +28,8 @@ const (
 	DefaultWorkspaceRootDir = "parallel-workspace"
 	DefaultSessionProvider  = SessionProviderClaude
 	DefaultClaudeCmd        = "claude"
-	DefaultCodexCmd         = "codex"
+	CodexBypassFlag         = "--dangerously-bypass-approvals-and-sandbox"
+	DefaultCodexCmd         = "codex " + CodexBypassFlag
 	DefaultTmuxSessionPrefx = "wtc"
 	readinessAttempts       = 10
 	readinessInterval       = 2 * time.Second
@@ -47,6 +48,7 @@ const (
 	SessionProviderCodex  = "codex"
 	ClaudeCmdEnvVar       = "WORKTREE_CLI_CLAUDE_CMD"
 	CodexCmdEnvVar        = "WORKTREE_CLI_CODEX_CMD"
+	RegistryPathEnvVar    = "WORKTREE_CLI_REGISTRY"
 	WorkspaceRootEnvVar   = "WORKTREE_CLI_WORKSPACE_ROOT"
 )
 
@@ -88,6 +90,9 @@ type RepoConfig struct {
 	PreStartScript string `json:"pre_start_script,omitempty"`
 	RunScript      string `json:"run_script,omitempty"`
 	ReadinessCheck string `json:"readiness_check,omitempty"`
+	GithubOwner    string `json:"github_owner,omitempty"`
+	GithubName     string `json:"github_name,omitempty"`
+	GithubURL      string `json:"github_url,omitempty"`
 }
 
 type CreateRepoInput struct {
@@ -156,6 +161,9 @@ type createdBranch struct {
 func NewManager(opts ManagerOptions) (*Manager, error) {
 	storePath := strings.TrimSpace(opts.RegistryPath)
 	if storePath == "" {
+		storePath = strings.TrimSpace(os.Getenv(RegistryPathEnvVar))
+	}
+	if storePath == "" {
 		defaultPath, err := registry.DefaultPath()
 		if err != nil {
 			return nil, fmt.Errorf("resolve default registry path failed: %w", err)
@@ -195,6 +203,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if codexCommand == "" {
 		codexCommand = DefaultCodexCmd
 	}
+	codexCommand = EnsureCodexBypassFlag(codexCommand)
 
 	tmuxSessionPrefix := strings.TrimSpace(opts.TmuxSessionPrefix)
 	if tmuxSessionPrefix == "" {
@@ -239,10 +248,29 @@ func (m *Manager) LaunchCommandForProvider(provider string) (string, error) {
 	case SessionProviderClaude:
 		return m.claudeCommand, nil
 	case SessionProviderCodex:
-		return m.codexCommand, nil
+		return EnsureCodexBypassFlag(m.codexCommand), nil
 	default:
 		return "", fmt.Errorf("unsupported session provider %q", normalized)
 	}
+}
+
+func (m *Manager) LaunchCommandForFeature(provider, sessionLaunchCmd, claudeLaunchCmd string) (string, error) {
+	normalized, err := NormalizeSessionProvider(provider)
+	if err != nil {
+		return "", err
+	}
+
+	launchCmd := strings.TrimSpace(sessionLaunchCmd)
+	if launchCmd == "" {
+		launchCmd = strings.TrimSpace(claudeLaunchCmd)
+	}
+	if launchCmd == "" {
+		return m.LaunchCommandForProvider(normalized)
+	}
+	if normalized == SessionProviderCodex {
+		return EnsureCodexBypassFlag(launchCmd), nil
+	}
+	return launchCmd, nil
 }
 
 func (m *Manager) AvailableRepos() (map[string]string, []string, error) {
@@ -286,6 +314,9 @@ func (m *Manager) AvailableRepoConfigs() ([]RepoConfig, error) {
 			PreStartScript: repo.PreStartScript,
 			RunScript:      repo.RunScript,
 			ReadinessCheck: repo.ReadinessCheck,
+			GithubOwner:    repo.GithubOwner,
+			GithubName:     repo.GithubName,
+			GithubURL:      repo.GithubURL,
 		})
 	}
 	return out, nil
@@ -344,6 +375,9 @@ func (m *Manager) CreateRepo(input CreateRepoInput) (RepoConfig, error) {
 		PreStartScript: repo.PreStartScript,
 		RunScript:      repo.RunScript,
 		ReadinessCheck: repo.ReadinessCheck,
+		GithubOwner:    repo.GithubOwner,
+		GithubName:     repo.GithubName,
+		GithubURL:      repo.GithubURL,
 	}, nil
 }
 
@@ -1087,6 +1121,14 @@ func NormalizeSessionProvider(provider string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported session provider %q (expected %q or %q)", provider, SessionProviderClaude, SessionProviderCodex)
 	}
+}
+
+func EnsureCodexBypassFlag(command string) string {
+	command = strings.TrimSpace(command)
+	if command == "" || strings.Contains(command, CodexBypassFlag) {
+		return command
+	}
+	return command + " " + CodexBypassFlag
 }
 
 func ValidateFeatureName(featureName string) error {

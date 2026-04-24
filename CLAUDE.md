@@ -10,8 +10,10 @@ This file gives project context for contributors and coding agents.
 - Next.js frontend (`web/`)
 
 Core capabilities:
+- Browse your GitHub account + orgs, clone any repo into a configurable root, auto-register it (uses your existing `gh auth token`).
+- Link pre-existing local repos via path.
 - Create feature branches across selected repos.
-- Create `git worktree` entries under `/tmp/dev-workspaces/<workspace-key>`.
+- Create `git worktree` entries under `~/.parallel-workspace/<workspace-key>`.
 - Create per-feature tmux session and launch Claude or Codex there.
 - Persist feature metadata in JSON registry.
 - Attach/switch to feature session via inspect command.
@@ -32,13 +34,17 @@ worktreectl server --addr :8080
 
 - `cmd/worktreectl/main.go`: CLI command handling and orchestration.
 - `internal/service/service.go`: shared business logic used by CLI and API.
-- `internal/apiserver/apiserver.go`: HTTP API routes backed by service.
+- `internal/service/github.go`: GitHub status, repo listing, and clone+register flow.
+- `internal/githubapi/githubapi.go`: thin GitHub REST client that reads the gh CLI token.
 - `internal/apiserver/apiserver.go`: HTTP + websocket API routes backed by service.
 - `internal/gitops/gitops.go`: git command wrappers (`branch`, `worktree`).
 - `internal/tmuxops/tmuxops.go`: tmux session create/kill/attach helpers.
 - `internal/registry/registry.go`: registry path resolution + JSON load/save.
 - `internal/model/model.go`: registry and feature record structs.
-- `web/`: Next.js frontend consuming API.
+- `web/app/page.tsx`: composes all UI components.
+- `web/app/components/*`: component library (each pair of `.tsx` + `.module.css`).
+- `web/app/lib/{api,types,utils}.ts`: frontend API client, shared types, and small helpers.
+- `web/app/styles/tokens.css`: design tokens (colors, spacing, motion) consumed by every component.
 
 ## Design Decisions
 
@@ -55,8 +61,19 @@ worktreectl server --addr :8080
 
 - Repos are stored under `repos` in `~/.config/worktree-cli/features.json`.
 - Add/remove repos via API:
-  - `POST /api/repos`
+  - `POST /api/repos` (local path)
+  - `POST /api/github/import` (GitHub: clones + registers in one call)
   - `DELETE /api/repos?key=<repo-key>`
+- Imported GitHub entries carry optional `github_owner`, `github_name`, and `github_url` for UI badging.
+
+## GitHub integration
+
+- Authentication reuses the `gh` CLI. Install from https://cli.github.com/ and run `gh auth login` once. The server shells out to `gh auth token -h github.com` on demand.
+- API:
+  - `GET /api/github/status` — returns `{installed, authenticated, user, orgs, clone_root, message?}`.
+  - `GET /api/github/repos?scope=<all|mine|org>&org=<name>&search=<text>&limit=<n>` — lists repos, each annotated with `already_imported` + `registry_key` when applicable.
+  - `POST /api/github/import` — body `{owner, name, key?, clone_root?, pre_start_script?, run_script?, readiness_check?}`. Skips the clone step when the destination is already a git repo.
+- Clone destination defaults to `~/repos/<owner>/<name>`. Override with `WORKTREE_GH_CLONE_ROOT=<abs-path>`.
 
 ## Development Commands
 

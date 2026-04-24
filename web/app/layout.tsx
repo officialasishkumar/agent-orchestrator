@@ -1,9 +1,10 @@
 import "./globals.css";
 import type { Metadata } from "next";
+import ToastProvider from "./components/ToastProvider";
 
 export const metadata: Metadata = {
   title: "Worktree Control Panel",
-  description: "Manage feature worktrees, tmux sessions, and session launch state via API"
+  description: "Pick repos from GitHub, spin up isolated worktree workspaces, launch Claude or Codex in tmux."
 };
 
 export default function RootLayout({
@@ -13,7 +14,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <ToastProvider>{children}</ToastProvider>
+      </body>
     </html>
   );
 }

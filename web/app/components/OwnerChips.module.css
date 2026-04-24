@@ -1,0 +1,81 @@
+.tablist {
+  display: flex;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  overflow-x: auto;
+  align-items: center;
+  scrollbar-width: thin;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 0.82rem;
+  line-height: 1;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.chip:hover:not(.active) {
+  color: var(--text);
+  border-color: var(--border-accent);
+}
+
+.chip:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.active {
+  background: var(--grad-accent-soft);
+  border-color: var(--border-accent);
+  color: var(--text);
+  box-shadow: 0 0 0 1px rgba(120, 184, 255, 0.35) inset;
+}
+
+.active:focus-visible {
+  box-shadow:
+    0 0 0 1px rgba(120, 184, 255, 0.35) inset,
+    var(--shadow-focus);
+}
+
+.avatar {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-pill);
+  object-fit: cover;
+  flex: none;
+  display: block;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: var(--r-pill);
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  margin-left: var(--s-1);
+  line-height: 1.2;
+}
+
+.active .badge {
+  color: var(--text);
+}

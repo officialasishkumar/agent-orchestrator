@@ -1,0 +1,76 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  border: 1px solid transparent;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  gap: var(--s-1);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.leading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.label {
+  display: inline-flex;
+  align-items: center;
+}
+
+.s_sm {
+  padding: 3px 8px;
+  font-size: 0.7rem;
+}
+
+.s_md {
+  padding: 4px 10px;
+  font-size: 0.78rem;
+}
+
+.v_muted {
+  color: var(--text-muted);
+  border-color: var(--border);
+  background: rgba(10, 17, 32, 0.6);
+}
+
+.v_accent {
+  color: var(--accent);
+  border-color: rgba(120, 184, 255, 0.35);
+  background: var(--accent-soft);
+}
+
+.v_private {
+  color: var(--warn);
+  border-color: rgba(255, 184, 107, 0.3);
+  background: rgba(255, 184, 107, 0.08);
+}
+
+.v_public {
+  color: var(--accent-2);
+  border-color: rgba(130, 240, 193, 0.3);
+  background: rgba(130, 240, 193, 0.06);
+}
+
+.v_imported {
+  color: var(--accent-2);
+  border-color: rgba(130, 240, 193, 0.45);
+  background: rgba(130, 240, 193, 0.08);
+}
+
+.v_success {
+  color: var(--accent-2);
+  border-color: rgba(130, 240, 193, 0.55);
+  background: rgba(130, 240, 193, 0.16);
+}
+
+.v_danger {
+  color: var(--danger);
+  border-color: rgba(255, 122, 138, 0.35);
+  background: rgba(255, 122, 138, 0.1);
+}
